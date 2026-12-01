@@ -1,0 +1,27 @@
+# Local PostgreSQL for development only (not for deployment).
+# Files in ./migrations run once, in name order, when the volume is first created.
+# After adding a new migration to an existing volume, apply it with psql (see README).
+services:
+  postgres:
+    image: postgres:17-alpine # pinned major version; bump deliberately
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-ryde}
+    ports:
+      - "127.0.0.1:5432:5432" # localhost only
+    volumes:
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+      - ryde-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  ryde-pgdata:
