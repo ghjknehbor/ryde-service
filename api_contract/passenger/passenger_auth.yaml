@@ -1,0 +1,511 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger Authentication API
+  version: 2.0.0
+  description: |
+    Registration, authenticator (TOTP) setup, login and session endpoints for the Passenger App.
+
+    **Registration (3-step):**
+    1. `POST /passengers/register` — create the account → short-lived `setup_token` (15 min).
+    2. `POST /auth/totp/setup` — start authenticator setup (Bearer `setup_token`) → `otpauth_uri` + `secret`.
+    3. `POST /auth/totp/verify` — confirm the first 6-digit code (Bearer `setup_token`) →
+       account active, 8 backup codes, access + refresh token.
+
+    **Login (2-step):**
+    1. `POST /auth/login` — validate email/phone + password → short-lived `mfa_token` (5 min).
+    2. `POST /auth/login/2fa` — validate authenticator code or one backup code → access + refresh token.
+
+    **Session:**
+    - `POST /auth/refresh` — rotate the refresh token, get a new access token.
+    - `POST /auth/logout` — revoke this device's refresh token.
+
+    Token lifetimes: access token 15 min, `setup_token` 15 min, `mfa_token` 5 min.
+    The role (`PASSENGER` / `DRIVER`) is read from the token, never from the request.
+    The `/auth/*` endpoints are the same for the Driver App.
+
+    Conventions: JSON bodies; IDs are UUIDs; times are ISO 8601 with WIB offset (+07:00).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Passenger Auth
+    description: Passenger registration, authenticator setup, login and session handling.
+
+paths:
+  # ── Registration Step 1: Register ────────────────────────────────────────
+  /api/v1/passengers/register:
+    post:
+      tags: [Passenger Auth]
+      summary: "Registration Step 1 – Register a passenger"
+      description: |
+        Creates a passenger account. The account can't be used until the authenticator is set up,
+        so the response returns a short-lived `setup_token` (15 min) for `POST /auth/totp/setup`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterPassengerRequestDto"
+      responses:
+        "201":
+          description: Account created. Authenticator setup required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisterPassengerResponseDto"
+        "400":
+          description: |
+            `VALIDATION_ERROR` – missing field or bad email/phone format.
+            `WEAK_PASSWORD` – under 8 characters or on the common-password list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`EMAIL_TAKEN` or `PHONE_TAKEN`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Registration Step 2: Start Authenticator Setup ───────────────────────
+  /api/v1/auth/totp/setup:
+    post:
+      tags: [Passenger Auth]
+      summary: "Registration Step 2 – Start authenticator setup"
+      description: |
+        Starts authenticator setup for a newly registered account. The app uses `otpauth_uri` for the
+        "Open in authenticator app" button and shows `secret` as text with a Copy button.
+        The setup screen must block screenshots. No request body.
+      security:
+        - SetupToken: []
+      responses:
+        "200":
+          description: Setup started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpSetupResponseDto"
+        "401":
+          description: "`INVALID_SETUP_TOKEN` – setup token missing or expired."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`TOTP_ALREADY_ENABLED` – setup was already completed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Registration Step 3: Verify First Code ───────────────────────────────
+  /api/v1/auth/totp/verify:
+    post:
+      tags: [Passenger Auth]
+      summary: "Registration Step 3 – Verify the first authenticator code"
+      description: |
+        Checks the first 6-digit code from the authenticator. On success the account becomes active,
+        8 one-time backup codes are returned (shown once, stored only as hashes), and the user is
+        logged in.
+      security:
+        - SetupToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TotpVerifyRequestDto"
+      responses:
+        "200":
+          description: Account active. Backup codes and tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpVerifyResponseDto"
+        "400":
+          description: "`INVALID_CODE` – wrong or expired code."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "`TOO_MANY_ATTEMPTS` – 5 wrong codes; start setup again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Login Step 1: Credentials ────────────────────────────────────────────
+  /api/v1/auth/login:
+    post:
+      tags: [Passenger Auth]
+      summary: "Login Step 1 – Email/phone and password"
+      description: |
+        Checks email or phone and password. Returns a short-lived `mfa_token` (5 min) for
+        `POST /auth/login/2fa`. Five wrong passwords lock the account for 15 minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequestDto"
+      responses:
+        "200":
+          description: Credentials accepted. `mfa_token` issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponseDto"
+        "401":
+          description: "`INVALID_CREDENTIALS` – wrong identifier or password (same message for both)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`TOTP_SETUP_REQUIRED` – setup not finished; body includes a new `setup_token`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "423":
+          description: "`ACCOUNT_LOCKED` – body includes `locked_until`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Login Step 2: Authenticator or Backup Code ───────────────────────────
+  /api/v1/auth/login/2fa:
+    post:
+      tags: [Passenger Auth]
+      summary: "Login Step 2 – Verify authenticator code or backup code"
+      description: |
+        Checks the current authenticator code, or one backup code instead. Send either `code` or
+        `backup_code`, not both. Returns the tokens and basic profile.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginTwoFactorRequestDto"
+      responses:
+        "200":
+          description: Logged in. Tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginTwoFactorResponseDto"
+        "401":
+          description: |
+            `INVALID_CODE` – wrong, old or already-used code.
+            `MFA_TOKEN_EXPIRED` – more than 5 minutes after step 1; log in again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Session: Refresh ─────────────────────────────────────────────────────
+  /api/v1/auth/refresh:
+    post:
+      tags: [Passenger Auth]
+      summary: Refresh the access token
+      description: |
+        Gets a new access token before the old one expires (15 min). The refresh token rotates:
+        the old one stops working. Public endpoint (no access token needed).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequestDto"
+      responses:
+        "200":
+          description: New token pair issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponseDto"
+        "401":
+          description: |
+            `TOKEN_REVOKED` – log in again. If an old refresh token is reused, all sessions of
+            that user are revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Session: Logout ──────────────────────────────────────────────────────
+  /api/v1/auth/logout:
+    post:
+      tags: [Passenger Auth]
+      summary: Log out this device
+      description: Revokes the refresh token of this device.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequestDto"
+      responses:
+        "204":
+          description: Logged out. No body.
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token (exp = 15 min) from `POST /auth/login/2fa`, `POST /auth/totp/verify`
+        or `POST /auth/refresh`. The role is read from the token.
+    SetupToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Short-lived `setup_token` (exp = 15 min) from `POST /passengers/register`.
+        Valid only for `POST /auth/totp/setup` and `POST /auth/totp/verify`.
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    RegisterPassengerRequestDto:
+      type: object
+      required: [email, phone, full_name, password, consent_version]
+      properties:
+        email:
+          type: string
+          format: email
+          example: budi@example.com
+        phone:
+          type: string
+          description: International format.
+          example: "+6281234567890"
+        full_name:
+          type: string
+          example: Budi Santoso
+        password:
+          type: string
+          minLength: 8
+          description: At least 8 characters and not on the common-password list.
+          example: S3cure-pass!
+        consent_version:
+          type: string
+          description: Version of the consent text the passenger accepted.
+          example: "2026-11"
+
+    TotpVerifyRequestDto:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: 6-digit code from the authenticator app.
+          example: "492039"
+
+    LoginRequestDto:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          description: Email or phone number.
+          example: budi@example.com
+        password:
+          type: string
+          example: S3cure-pass!
+
+    LoginTwoFactorRequestDto:
+      type: object
+      required: [mfa_token]
+      description: Send `mfa_token` plus either `code` or `backup_code`.
+      properties:
+        mfa_token:
+          type: string
+          description: Token from `POST /auth/login` (exp = 5 min).
+          example: eyJhbGciOi...
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: Current 6-digit authenticator code.
+          example: "492039"
+        backup_code:
+          type: string
+          description: One unused backup code, instead of `code`.
+          example: 7KQ2-9XMA
+
+    RefreshRequestDto:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          example: rt_9f8e7d...
+
+    LogoutRequestDto:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          description: Refresh token of this device.
+          example: rt_1a2b3c...
+
+    # ── Responses ────────────────────────────────────────────────────────
+    RegisterPassengerResponseDto:
+      type: object
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          example: a1b2c3d4-0000-4000-8000-000000000001
+        role:
+          type: string
+          enum: [PASSENGER]
+          example: PASSENGER
+        status:
+          type: string
+          enum: [totp_setup_required]
+          example: totp_setup_required
+        setup_token:
+          type: string
+          description: Pass as Bearer to `POST /auth/totp/setup` and `POST /auth/totp/verify`.
+          example: eyJhbGciOi...
+        setup_token_expires_in:
+          type: integer
+          description: Seconds.
+          example: 900
+
+    TotpSetupResponseDto:
+      type: object
+      properties:
+        otpauth_uri:
+          type: string
+          description: Used for the "Open in authenticator app" button.
+          example: otpauth://totp/Ryde:budi%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=Ryde
+        secret:
+          type: string
+          description: Shown as text with a Copy button.
+          example: JBSWY3DPEHPK3PXP
+
+    TotpVerifyResponseDto:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active]
+          example: active
+        backup_codes:
+          type: array
+          description: 8 one-time backup codes. Shown once; stored server-side only as hashes.
+          items:
+            type: string
+          example: [7KQ2-9XMA, P4ZT-2LWC, H8RN-6DVE, Q3JF-8KTS, M9BX-4GHU, C2WY-7NPA, V6LD-3ERQ, T5HK-1ZMB]
+        access_token:
+          type: string
+          example: eyJhbGciOi...
+        refresh_token:
+          type: string
+          example: rt_9f8e7d...
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+          example: 900
+
+    LoginResponseDto:
+      type: object
+      properties:
+        mfa_token:
+          type: string
+          description: Short-lived token (exp = 5 min). Pass in the body of `POST /auth/login/2fa`.
+          example: eyJhbGciOi...
+        expires_in:
+          type: integer
+          description: Seconds.
+          example: 300
+
+    LoginTwoFactorResponseDto:
+      type: object
+      properties:
+        access_token:
+          type: string
+          example: eyJhbGciOi...
+        refresh_token:
+          type: string
+          example: rt_9f8e7d...
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+          example: 900
+        user:
+          $ref: "#/components/schemas/UserDto"
+
+    TokenResponseDto:
+      type: object
+      properties:
+        access_token:
+          type: string
+          example: eyJhbGciOi...
+        refresh_token:
+          type: string
+          description: New refresh token; the old one stops working.
+          example: rt_1a2b3c...
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+          example: 900
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    UserDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: a1b2c3d4-0000-4000-8000-000000000001
+        role:
+          type: string
+          enum: [PASSENGER, DRIVER]
+          example: PASSENGER
+        full_name:
+          type: string
+          example: Budi Santoso
+        profile_photo_url:
+          type: [string, "null"]
+          format: uri
+          example: https://storage.ryde.example/u/a1b2.jpg
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: |
+        Every error has this shape. Some errors add extra fields inside `error`
+        (`setup_token` for `TOTP_SETUP_REQUIRED`, `locked_until` for `ACCOUNT_LOCKED`).
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: INVALID_CREDENTIALS
+            message:
+              type: string
+              description: Human-readable message for the app to show.
+            setup_token:
+              type: string
+              description: Only with `TOTP_SETUP_REQUIRED`.
+            locked_until:
+              type: string
+              format: date-time
+              description: Only with `ACCOUNT_LOCKED`.
+              example: "2026-11-30T16:17:00+07:00"

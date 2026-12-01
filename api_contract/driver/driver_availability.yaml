@@ -1,0 +1,169 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Driver Availability & Location API
+  version: 2.0.0
+  description: |
+    Online/offline switch and location stream for the Driver App (driver step "Go online", and
+    the position updates used while driving to the pickup and during the trip).
+
+    **Going online:**
+    1. `PUT /drivers/me/availability` with `online: true` — only online drivers can be reserved.
+    2. `POST /drivers/me/location` every 5 s while online.
+
+    The location is used for matching, the passenger's tracking screen and the 100 m arrival
+    check. A driver with no location update for 2 minutes is set offline automatically.
+    A driver with an active booking can't go offline until it ends.
+
+    Navigation to the pickup opens Google Maps with the pickup coordinates (no endpoint).
+
+    All endpoints require the access token (Bearer, role `DRIVER`).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Driver Availability
+    description: Go online or offline and send the driver's position.
+
+paths:
+  # ── Go Online / Offline ──────────────────────────────────────────────────
+  /api/v1/drivers/me/availability:
+    put:
+      tags: [Driver Availability]
+      summary: Go online or offline
+      description: |
+        Switches the driver online or offline. Only online drivers can be reserved. A driver with
+        an active booking can't go offline until it ends.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvailabilityRequestDto"
+      responses:
+        "200":
+          description: New availability.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AvailabilityResponseDto"
+        "403":
+          description: "`DRIVER_SUSPENDED`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`ACTIVE_BOOKING` – can't go offline during a booking."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Send Location ────────────────────────────────────────────────────────
+  /api/v1/drivers/me/location:
+    post:
+      tags: [Driver Availability]
+      summary: Send the driver's position (every 5 s while online)
+      description: |
+        Sends the driver's position every 5 seconds while online. At most one update per 2 s is
+        accepted. A jump faster than 200 km/h is ignored.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LocationUpdateRequestDto"
+      responses:
+        "204":
+          description: Position accepted. No body.
+        "409":
+          description: "`DRIVER_OFFLINE` – go online first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`IMPLAUSIBLE_LOCATION` – jump faster than 200 km/h; the point is ignored."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "`TOO_MANY_REQUESTS` – more than one update per 2 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min, role `DRIVER`).
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    AvailabilityRequestDto:
+      type: object
+      required: [online]
+      properties:
+        online:
+          type: boolean
+          example: true
+
+    LocationUpdateRequestDto:
+      type: object
+      required: [lat, lng, recorded_at]
+      properties:
+        lat:
+          type: number
+          example: -6.30212
+        lng:
+          type: number
+          example: 106.6419
+        heading:
+          type: integer
+          description: Degrees.
+          example: 85
+        speed_kmh:
+          type: number
+          example: 22
+        recorded_at:
+          type: string
+          format: date-time
+          description: When the device recorded the position.
+          example: "2026-11-30T16:07:10+07:00"
+
+    # ── Responses ────────────────────────────────────────────────────────
+    AvailabilityResponseDto:
+      type: object
+      properties:
+        online:
+          type: boolean
+          example: true
+        since:
+          type: string
+          format: date-time
+          example: "2026-11-30T15:30:00+07:00"
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: DRIVER_OFFLINE
+            message:
+              type: string
+              description: Human-readable message for the app to show.

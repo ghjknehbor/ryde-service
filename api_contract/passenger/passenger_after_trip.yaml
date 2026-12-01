@@ -1,0 +1,344 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger After Trip API
+  version: 2.0.0
+  description: |
+    Rating, receipt and booking history for the Passenger App (booking steps "Rate the driver",
+    "View receipt", "Booking history").
+
+    **After the trip (`status: completed`):**
+    1. `POST /bookings/{booking_id}/rating` — rate the driver (once, within 24 hours).
+    2. `GET /bookings/{booking_id}/receipt` — receipt of a completed or cancelled booking.
+
+    **Any time:** `GET /me/bookings` — the passenger's own bookings, newest first.
+
+    The rating endpoint is the same for the Driver App; the server knows who is rating from
+    the token. Money is whole rupiah (IDR) as integers.
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Passenger After Trip
+    description: Rate the driver, view receipts and booking history.
+
+paths:
+  # ── Rate the Driver ──────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/rating:
+    post:
+      tags: [Passenger After Trip]
+      summary: Rate the driver
+      description: |
+        Rates the other side of a completed booking. One rating per side, within 24 hours,
+        not editable afterwards.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RatingRequestDto"
+      responses:
+        "201":
+          description: Rating saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RatingResponseDto"
+        "400":
+          description: "`VALIDATION_ERROR` – `stars` outside 1–5 or `comment` over 300 characters."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `BOOKING_NOT_COMPLETED` – the trip isn't completed.
+            `ALREADY_RATED` – this side has already rated.
+            `RATING_WINDOW_CLOSED` – more than 24 hours after completion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── View Receipt ─────────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/receipt:
+    get:
+      tags: [Passenger After Trip]
+      summary: Get the receipt of a booking
+      description: Returns the receipt of a completed or cancelled booking, including any refund.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      responses:
+        "200":
+          description: The receipt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`RECEIPT_NOT_READY` – booking still in progress."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Booking History ──────────────────────────────────────────────────────
+  /api/v1/me/bookings:
+    get:
+      tags: [Passenger After Trip]
+      summary: List my bookings
+      description: Lists the caller's own bookings, newest first.
+      security:
+        - AccessToken: []
+      parameters:
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
+          description: Optional status filter.
+      responses:
+        "200":
+          description: One page of bookings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingHistoryResponseDto"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min). The role is read from the token.
+
+  parameters:
+    BookingId:
+      name: booking_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+      example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    RatingRequestDto:
+      type: object
+      required: [stars]
+      properties:
+        stars:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 5
+        comment:
+          type: string
+          maxLength: 300
+          example: Waited right at the Main Lobby, very easy.
+
+    # ── Responses ────────────────────────────────────────────────────────
+    RatingResponseDto:
+      type: object
+      properties:
+        rating_id:
+          type: string
+          format: uuid
+          example: c3d4e5f6-7081-4923-a4b5-c6d7e8f90a1b
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        stars:
+          type: integer
+          example: 5
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:41:00+07:00"
+
+    ReceiptResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        date:
+          type: string
+          format: date
+          example: "2026-11-30"
+        pickup_label:
+          type: string
+          example: AEON Mall BSD City – Main Lobby
+        destination_label:
+          type: string
+          example: ICE BSD Hall 5
+        driver_first_name:
+          type: string
+          example: Andi
+        vehicle:
+          $ref: "#/components/schemas/VehicleDto"
+        distance_km:
+          type: number
+          example: 12.4
+        duration_min:
+          type: integer
+          example: 28
+        fare:
+          $ref: "#/components/schemas/FareDto"
+        payment:
+          $ref: "#/components/schemas/ReceiptPaymentDto"
+        refunds:
+          type: array
+          description: Refunds on this booking; empty when none. Item fields are not defined in the source document.
+          items:
+            type: object
+          example: []
+        total_paid:
+          type: integer
+          description: IDR.
+          example: 55600
+
+    BookingHistoryResponseDto:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+        total:
+          type: integer
+          example: 42
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BookingHistoryItemDto"
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    VehicleDto:
+      type: object
+      properties:
+        make:
+          type: string
+          example: Toyota
+        model:
+          type: string
+          example: Avanza
+        colour:
+          type: string
+          example: Silver
+        plate_number:
+          type: string
+          example: B 1234 XYZ
+
+    FareDto:
+      type: object
+      description: In IDR.
+      properties:
+        base:
+          type: integer
+          example: 8000
+        distance:
+          type: integer
+          example: 37200
+        time:
+          type: integer
+          example: 8400
+        booking_fee:
+          type: integer
+          example: 2000
+        total:
+          type: integer
+          example: 55600
+
+    ReceiptPaymentDto:
+      type: object
+      properties:
+        method:
+          type: string
+          example: OVO
+        paid_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:03:10+07:00"
+
+    BookingHistoryItemDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:02:00+07:00"
+        status:
+          type: string
+          enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
+          example: completed
+        pickup_label:
+          type: string
+          example: AEON Mall BSD City – Main Lobby
+        destination_label:
+          type: string
+          example: ICE BSD Hall 5
+        fare_total:
+          type: integer
+          description: IDR.
+          example: 55600
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: ALREADY_RATED
+            message:
+              type: string
+              description: Human-readable message for the app to show.

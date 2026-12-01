@@ -1,0 +1,522 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Driver Trip API
+  version: 2.0.0
+  description: |
+    Assignment and trip endpoints for the Driver App (driver steps "Match with passenger" to
+    "Trip finished", plus cancel).
+
+    **Assignment:**
+    The driver is matched only AFTER the passenger has paid (manual or automatic match).
+    The driver cannot accept or decline.
+    1. Push notification (Firebase Cloud Messaging), sent by the backend as soon as the payment
+       succeeds. Payload (`BookingAssignedPushDto`):
+       `{"type": "booking_assigned", "booking_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}`
+    2. `GET /drivers/me/current-booking` — the assigned booking with everything needed to reach
+       the right entrance. Also called whenever the app opens, in case a notification was missed.
+
+    **Trip:**
+    1. Drive to the pickup entrance; `POST /drivers/me/location` keeps running every 5 s
+       (Driver Availability API). Navigation opens Google Maps with the pickup coordinates.
+    2. `POST /bookings/{booking_id}/arrived` — within 100 m of the pickup point.
+       Starts the 5-minute no-show timer.
+    3. `POST /bookings/{booking_id}/start` — passenger on board. From now on neither side can cancel.
+    4. `POST /bookings/{booking_id}/complete` — within 300 m of the destination, or anywhere with
+       `reason: passenger_got_off_early`. Triggers the payout.
+
+    **Cancel:** `POST /bookings/{booking_id}/cancel` — any time before the trip starts; reason required.
+
+    **Booking status:** `assigned` → `arrived` → `in_trip` → `completed`.
+
+    Money is whole rupiah (IDR) as integers. Every endpoint with `{booking_id}` answers
+    `404 BOOKING_NOT_FOUND` when the booking does not belong to the caller.
+    Example payout uses placeholder settings: booking fee 2,000, commission 20%.
+
+    All endpoints require the access token (Bearer, role `DRIVER`).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Driver Trip
+    description: Assigned booking, arrival, trip start and completion, cancellation.
+
+paths:
+  # ── Step 1: Current Booking ──────────────────────────────────────────────
+  /api/v1/drivers/me/current-booking:
+    get:
+      tags: [Driver Trip]
+      summary: "Step 1 – Get the assigned booking"
+      description: |
+        Returns the driver's assigned booking with everything needed to reach the right entrance.
+        Called after the `booking_assigned` push notification, and whenever the app opens.
+      security:
+        - AccessToken: []
+      responses:
+        "200":
+          description: The assigned booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CurrentBookingResponseDto"
+        "204":
+          description: The driver has no booking. No body.
+
+  # ── Step 2: Arrived at Pickup ────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/arrived:
+    post:
+      tags: [Driver Trip]
+      summary: "Step 2 – Arrived at pickup"
+      description: |
+        Marks the driver as arrived. Accepted only within 100 m of the pickup point, checked by
+        the server. Notifies the passenger and starts the 5-minute no-show timer.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ArrivedRequestDto"
+      responses:
+        "200":
+          description: Arrival recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArrivedResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`INVALID_STATUS` – booking isn't `assigned`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`TOO_FAR_FROM_PICKUP` – body includes `distance_m`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 3: Start Trip ───────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/start:
+    post:
+      tags: [Driver Trip]
+      summary: "Step 3 – Start trip"
+      description: |
+        Marks the passenger as on board and starts the trip. From now on neither side can cancel
+        in the app. No request body.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      responses:
+        "200":
+          description: Trip started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartTripResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`INVALID_STATUS` – booking isn't `arrived`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 4: Complete Trip ────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/complete:
+    post:
+      tags: [Driver Trip]
+      summary: "Step 4 – Trip finished"
+      description: |
+        Ends the trip. Accepted within 300 m of the destination, or anywhere with
+        `reason: passenger_got_off_early`. Triggers the payout: fare minus booking fee,
+        minus commission (20% in the example).
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteTripRequestDto"
+            examples:
+              atDestination:
+                summary: At the destination
+                value:
+                  lat: -6.3013
+                  lng: 106.65351
+                  reason: null
+              gotOffEarly:
+                summary: Passenger got off earlier
+                value:
+                  lat: -6.3031
+                  lng: 106.6499
+                  reason: passenger_got_off_early
+      responses:
+        "200":
+          description: Trip completed. Payout pending.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompleteTripResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`INVALID_STATUS` – booking isn't `in_trip`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`TOO_FAR_FROM_DESTINATION` – send the reason if the passenger left early."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Cancel Booking ───────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/cancel:
+    post:
+      tags: [Driver Trip]
+      summary: Cancel a booking (driver)
+      description: |
+        Cancels the booking any time before the trip starts. Drivers must give a reason.
+        `passenger_no_show` is accepted only 5 minutes after arriving. When a driver cancels for
+        any other reason, the passenger is re-matched automatically at no extra cost
+        (response `status: paid`, `rematching: true`).
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelBookingRequestDto"
+      responses:
+        "200":
+          description: Booking cancelled by the driver.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelBookingResponseDto"
+        "400":
+          description: "`REASON_REQUIRED` – driver sent no reason."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`CANNOT_CANCEL_IN_TRIP` – the trip has started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`NO_SHOW_TOO_EARLY` – body includes `no_show_allowed_from`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min, role `DRIVER`).
+
+  parameters:
+    BookingId:
+      name: booking_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+      example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+
+  schemas:
+    # ── Push notifications ───────────────────────────────────────────────
+    BookingAssignedPushDto:
+      type: object
+      description: |
+        Firebase Cloud Messaging payload, sent by the backend when the payment succeeds and the
+        reserved driver is assigned. The app then calls `GET /drivers/me/current-booking`.
+      properties:
+        type:
+          type: string
+          enum: [booking_assigned]
+          example: booking_assigned
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+
+    # ── Requests ─────────────────────────────────────────────────────────
+    ArrivedRequestDto:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          example: -6.30449
+        lng:
+          type: number
+          example: 106.64366
+
+    CompleteTripRequestDto:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat:
+          type: number
+          example: -6.3013
+        lng:
+          type: number
+          example: 106.65351
+        reason:
+          type: [string, "null"]
+          enum: [passenger_got_off_early, null]
+          description: Needed when more than 300 m from the destination.
+          example: null
+
+    CancelBookingRequestDto:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          description: |
+            Required for drivers. The source document names `vehicle_problem` and
+            `passenger_no_show` (only 5 minutes after arriving).
+          example: vehicle_problem
+
+    # ── Responses ────────────────────────────────────────────────────────
+    CurrentBookingResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          enum: [assigned, arrived, in_trip]
+          example: assigned
+        pickup:
+          $ref: "#/components/schemas/DriverPickupDto"
+        destination:
+          $ref: "#/components/schemas/DestinationDto"
+        passenger:
+          $ref: "#/components/schemas/PassengerSummaryDto"
+        fare_total:
+          type: integer
+          description: IDR.
+          example: 55600
+        assigned_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:03:12+07:00"
+
+    ArrivedResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          enum: [arrived]
+          example: arrived
+        arrived_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:09:30+07:00"
+        no_show_allowed_from:
+          type: string
+          format: date-time
+          description: 5 minutes after `arrived_at`; from then on `passenger_no_show` cancel is accepted.
+          example: "2026-11-30T16:14:30+07:00"
+
+    StartTripResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          enum: [in_trip]
+          example: in_trip
+        started_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:11:05+07:00"
+
+    CompleteTripResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          enum: [completed]
+          example: completed
+        completed_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:39:40+07:00"
+        payout:
+          $ref: "#/components/schemas/PayoutDto"
+
+    CancelBookingResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          description: "`paid` when the passenger is being re-matched."
+          example: paid
+        rematching:
+          type: boolean
+          description: "`true` when the passenger is re-matched automatically at no extra cost."
+          example: true
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    DriverPickupDto:
+      type: object
+      properties:
+        label:
+          type: string
+          example: Main Lobby
+        place_name:
+          type: string
+          example: AEON Mall BSD City
+        lat:
+          type: number
+          example: -6.30455
+        lng:
+          type: number
+          example: 106.64372
+        photo_url:
+          type: [string, "null"]
+          format: uri
+          description: Fresh Google photo link of the entrance.
+          example: https://lh3.googleusercontent.com/...
+        photo_attribution:
+          type: [string, "null"]
+          example: "Photo: Google"
+        note:
+          type: [string, "null"]
+          description: Passenger's hint, e.g. for a dropped pin.
+          example: null
+
+    DestinationDto:
+      type: object
+      properties:
+        label:
+          type: string
+          example: ICE BSD Hall 5
+        lat:
+          type: number
+          example: -6.30121
+        lng:
+          type: number
+          example: 106.6536
+
+    PassengerSummaryDto:
+      type: object
+      properties:
+        first_name:
+          type: string
+          example: Budi
+        rating:
+          type: number
+          example: 4.7
+        passenger_count:
+          type: integer
+          example: 2
+
+    PayoutDto:
+      type: object
+      description: "`net_amount` = `gross_amount` − `booking_fee` − `commission_amount` (IDR)."
+      properties:
+        gross_amount:
+          type: integer
+          example: 55600
+        booking_fee:
+          type: integer
+          example: 2000
+        commission_amount:
+          type: integer
+          example: 10720
+        net_amount:
+          type: integer
+          example: 42880
+        status:
+          type: string
+          description: The source document shows `pending` and `paid`.
+          example: pending
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: |
+        Every error has this shape. Some errors add extra fields inside `error`
+        (`distance_m` for `TOO_FAR_FROM_PICKUP`, `no_show_allowed_from` for `NO_SHOW_TOO_EARLY`).
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: TOO_FAR_FROM_PICKUP
+            message:
+              type: string
+              description: Human-readable message for the app to show.
+            distance_m:
+              type: integer
+              description: Only with `TOO_FAR_FROM_PICKUP`.
+            no_show_allowed_from:
+              type: string
+              format: date-time
+              description: Only with `NO_SHOW_TOO_EARLY`.

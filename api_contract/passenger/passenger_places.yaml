@@ -1,0 +1,239 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger Places API
+  version: 2.0.0
+  description: |
+    Place search and pickup entrances for the Passenger App (booking step "Choose pickup location").
+
+    **Choose pickup and destination (2-step):**
+    1. `GET /places/search` — search places by name for the pickup and destination fields.
+    2. `GET /places/{place_id}/entrances` — list the entrances of the pickup place.
+       When Google has no entrance data, `fallback` is `true` and `entrances` is empty:
+       the app asks the passenger to drop a pin and add a note.
+
+    Then continue with `POST /bookings` (Passenger Booking API).
+
+    The server calls Google Places and returns only what the app needs. Google photo links
+    expire, so they are never stored; each call returns a fresh link.
+
+    All endpoints require the access token (Bearer).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Places
+    description: Place search and entrances for pickup and destination.
+
+paths:
+  # ── Step 1: Search Places ────────────────────────────────────────────────
+  /api/v1/places/search:
+    get:
+      tags: [Places]
+      summary: "Step 1 – Search places by name"
+      description: |
+        Searches places by name for the pickup and destination fields. Results are biased toward
+        the passenger's position when `lat`/`lng` are sent.
+      security:
+        - AccessToken: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+          description: Search text, at least 2 characters.
+          example: aeon bsd
+        - name: lat
+          in: query
+          required: false
+          schema:
+            type: number
+          description: Passenger latitude, to bias the results.
+          example: -6.30212
+        - name: lng
+          in: query
+          required: false
+          schema:
+            type: number
+          description: Passenger longitude, to bias the results.
+          example: 106.6419
+      responses:
+        "200":
+          description: Matching places.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaceSearchResponseDto"
+        "400":
+          description: "`QUERY_TOO_SHORT` – `q` has fewer than 2 characters."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`MAPS_UNAVAILABLE` – Google didn't answer; the app can retry."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 2: Place Entrances ──────────────────────────────────────────────
+  /api/v1/places/{place_id}/entrances:
+    get:
+      tags: [Places]
+      summary: "Step 2 – List the entrances of a place"
+      description: |
+        Returns the entrances of a place with name, pin and a fresh photo link. When Google has no
+        entrance data, `entrances` is empty and `fallback` is `true`: the app asks the passenger to
+        drop a pin and add a note.
+      security:
+        - AccessToken: []
+      parameters:
+        - name: place_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Google place ID from `GET /places/search`.
+          example: ChIJ_example_aeon_bsd
+      responses:
+        "200":
+          description: "Entrances of the place, or `fallback: true` when none are known."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlaceEntrancesResponseDto"
+              examples:
+                withEntrances:
+                  summary: Place with entrances
+                  value:
+                    place_id: ChIJ_example_aeon_bsd
+                    name: AEON Mall BSD City
+                    fallback: false
+                    entrances:
+                      - entrance_id: ent_1
+                        label: Entrance 1 (Jl. BSD Raya Utama)
+                        lat: -6.30401
+                        lng: 106.64301
+                        photo_url: https://lh3.googleusercontent.com/...
+                        photo_attribution: "Photo: Rina W."
+                      - entrance_id: ent_2
+                        label: Main Lobby
+                        lat: -6.30455
+                        lng: 106.64372
+                        photo_url: https://lh3.googleusercontent.com/...
+                        photo_attribution: "Photo: Google"
+                withoutEntrances:
+                  summary: Place without entrance data
+                  value:
+                    place_id: ChIJ_example_house
+                    name: Jl. Kenanga 12
+                    fallback: true
+                    entrances: []
+        "404":
+          description: "`PLACE_NOT_FOUND`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min). The role is read from the token.
+
+  schemas:
+    # ── Responses ────────────────────────────────────────────────────────
+    PlaceSearchResponseDto:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlaceDto"
+
+    PlaceEntrancesResponseDto:
+      type: object
+      properties:
+        place_id:
+          type: string
+          example: ChIJ_example_aeon_bsd
+        name:
+          type: string
+          example: AEON Mall BSD City
+        fallback:
+          type: boolean
+          description: |
+            `true` when Google has no entrance data. The app then asks the passenger to drop a pin
+            and add a note (sent as `pickup.note` in `POST /bookings`).
+          example: false
+        entrances:
+          type: array
+          description: Empty when `fallback` is `true`.
+          items:
+            $ref: "#/components/schemas/EntranceDto"
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    PlaceDto:
+      type: object
+      properties:
+        place_id:
+          type: string
+          description: Google place ID.
+          example: ChIJ_example_aeon_bsd
+        name:
+          type: string
+          example: AEON Mall BSD City
+        address:
+          type: string
+          example: Jl. BSD Raya Utama, Tangerang
+        lat:
+          type: number
+          example: -6.30496
+        lng:
+          type: number
+          example: 106.64346
+
+    EntranceDto:
+      type: object
+      properties:
+        entrance_id:
+          type: string
+          example: ent_2
+        label:
+          type: string
+          example: Main Lobby
+        lat:
+          type: number
+          example: -6.30455
+        lng:
+          type: number
+          example: 106.64372
+        photo_url:
+          type: string
+          format: uri
+          description: Fresh Google photo link. It expires, so it is never stored.
+          example: https://lh3.googleusercontent.com/...
+        photo_attribution:
+          type: string
+          example: "Photo: Google"
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: MAPS_UNAVAILABLE
+            message:
+              type: string
+              description: Human-readable message for the app to show.
