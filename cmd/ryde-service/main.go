@@ -20,6 +20,7 @@ import (
 	"ryde-service/internal/database"
 	"ryde-service/internal/handler"
 	"ryde-service/internal/repository"
+	"ryde-service/internal/security"
 	"ryde-service/internal/server"
 	"ryde-service/internal/service"
 )
@@ -58,13 +59,13 @@ func run() error {
 	defer pool.Close()
 
 	// Wiring: repository -> service -> handler.
-	riderRepo := repository.NewRiderRepository(pool)
-	riderService := service.NewRiderService(riderRepo)
-	riderHandler := handler.NewRiderHandler(riderService)
+	passengerRepo := repository.NewPassengerRepository(pool)
+	passengerService := service.NewPassengerService(passengerRepo, security.NewArgon2idHasher())
+	passengerHandler := handler.NewPassengerHandler(passengerService)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.NewRouter(server.Handlers{Rider: riderHandler}),
+		Handler:           server.NewRouter(server.Handlers{Passenger: passengerHandler}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
