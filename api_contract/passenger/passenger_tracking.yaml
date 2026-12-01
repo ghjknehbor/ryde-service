@@ -1,0 +1,162 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger Tracking API
+  version: 2.0.0
+  description: |
+    Driver tracking for the Passenger App (booking steps "Track driver", "Trip in progress",
+    "Trip finished").
+
+    **Status sequence seen through tracking:**
+    1. `assigned` — driver approaching; `eta_min` counts down to the pickup point.
+    2. `arrived` — driver at the pickup entrance.
+    3. `in_trip` — trip running; `eta_min` counts down to the destination.
+    4. `completed` — the app moves to the rating and receipt screens (Passenger After Trip API).
+
+    **Two ways to receive updates:**
+    - Poll `GET /bookings/{booking_id}/tracking` every 3–5 s, or
+    - Open the WebSocket `/ws/bookings/{booking_id}`, which pushes the same body
+      (`TrackingResponseDto`) whenever it changes.
+
+    The plate number is shown from now on.
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Passenger Tracking
+    description: Driver position, ETA and booking status during the ride.
+
+paths:
+  # ── Tracking ─────────────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/tracking:
+    get:
+      tags: [Passenger Tracking]
+      summary: Get the driver's position, ETA and booking status
+      description: |
+        Returns the driver's latest position, the ETA and the booking status. Poll every 3–5 s,
+        or use the WebSocket `/ws/bookings/{booking_id}` (same body, pushed on change).
+      security:
+        - AccessToken: []
+      parameters:
+        - name: booking_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+      responses:
+        "200":
+          description: Current tracking state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`TRACKING_CLOSED` – booking finished or cancelled; location is no longer shared."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min). The role is read from the token.
+
+  schemas:
+    # ── Responses ────────────────────────────────────────────────────────
+    TrackingResponseDto:
+      type: object
+      description: Also the message body pushed on the WebSocket `/ws/bookings/{booking_id}`.
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          enum: [assigned, arrived, in_trip, completed]
+          example: assigned
+        eta_min:
+          type: integer
+          description: Minutes to the pickup point before arrival; to the destination during the trip.
+          example: 3
+        driver_location:
+          $ref: "#/components/schemas/DriverLocationDto"
+        driver:
+          $ref: "#/components/schemas/TrackingDriverDto"
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    DriverLocationDto:
+      type: object
+      properties:
+        lat:
+          type: number
+          example: -6.30212
+        lng:
+          type: number
+          example: 106.6419
+        heading:
+          type: integer
+          description: Degrees.
+          example: 85
+        updated_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:07:12+07:00"
+
+    TrackingDriverDto:
+      type: object
+      properties:
+        first_name:
+          type: string
+          example: Andi
+        rating:
+          type: number
+          example: 4.8
+        profile_photo_url:
+          type: [string, "null"]
+          format: uri
+          example: https://storage.ryde.example/d/3f1b.jpg
+        vehicle:
+          type: object
+          properties:
+            make:
+              type: string
+              example: Toyota
+            model:
+              type: string
+              example: Avanza
+            colour:
+              type: string
+              example: Silver
+            plate_number:
+              type: string
+              description: Shown from assignment on.
+              example: B 1234 XYZ
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: TRACKING_CLOSED
+            message:
+              type: string
+              description: Human-readable message for the app to show.

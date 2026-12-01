@@ -1,0 +1,626 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger Booking API
+  version: 2.0.0
+  description: |
+    Booking, driver matching, review and cancellation endpoints for the Passenger App.
+
+    **Booking flow:**
+    1. `POST /bookings` — create a draft booking; the server calculates route and fare.
+       The draft expires after 15 minutes if it isn't paid.
+    2. Match a driver (reserved for 3 minutes, before payment):
+       - **Manual:** `GET /bookings/{booking_id}/nearby-drivers`, then
+         `POST /bookings/{booking_id}/match` with `mode: manual` and the picked `driver_id`.
+       - **Automatic:** `POST /bookings/{booking_id}/match` with `mode: automatic`.
+    3. `GET /bookings/{booking_id}` — review screen (pickup entrance, destination, fare, driver).
+    4. Pay with `POST /bookings/{booking_id}/payment` (Passenger Payment API), then poll
+       `GET /bookings/{booking_id}` every 2–3 s until `status` is `assigned` or `no_driver`.
+
+    **Cancel:** `POST /bookings/{booking_id}/cancel` — any time before the trip starts.
+
+    In both match modes a driver is found and reserved BEFORE payment. The driver is not
+    notified until the payment succeeds.
+
+    **Booking status:** `draft` → `paid` → `assigned` → `arrived` → `in_trip` → `completed`.
+    Side states: `no_driver`, `expired`, `cancelled`.
+
+    Conventions: money is whole rupiah (IDR) as integers; times are ISO 8601 with WIB offset
+    (+07:00); IDs are UUIDs. Every endpoint with `{booking_id}` answers `404 BOOKING_NOT_FOUND`
+    when the booking does not belong to the caller.
+    Example amounts use placeholder fare settings: base 8,000, 3,000 per km, 300 per minute,
+    booking fee 2,000.
+
+    All endpoints require the access token (Bearer).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Passenger Booking
+    description: Create, match, review and cancel bookings.
+
+paths:
+  # ── Step 1: Create Draft Booking ─────────────────────────────────────────
+  /api/v1/bookings:
+    post:
+      tags: [Passenger Booking]
+      summary: "Step 1 – Create a draft booking"
+      description: |
+        Creates a draft booking once pickup, destination, vehicle type and seats are chosen. The
+        server calculates the route and the fare; the app never sends a price. The draft expires
+        after 15 minutes if it isn't paid.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookingRequestDto"
+      responses:
+        "201":
+          description: Draft booking created with route and fare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateBookingResponseDto"
+        "400":
+          description: |
+            `VALIDATION_ERROR` – e.g. pickup note over 200 characters.
+            `TOO_MANY_PASSENGERS` – more than the largest vehicle of that type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`NO_ROUTE` – Google found no route between the two points."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 2a: Nearby Drivers (manual mode) ────────────────────────────────
+  /api/v1/bookings/{booking_id}/nearby-drivers:
+    get:
+      tags: [Passenger Booking]
+      summary: "Step 2a – List nearby drivers (manual mode only)"
+      description: |
+        Lists up to 10 eligible drivers near the pickup point (online, active, no booking, right
+        vehicle type, enough seats), searching from 1 km and widening by 1 km up to 5 km.
+        No plate number or exact position is shown.
+
+        An empty `drivers` list with `radius_km: 5` means nobody is nearby.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      responses:
+        "200":
+          description: Eligible drivers (may be empty).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NearbyDriversResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`INVALID_STATUS` – booking is no longer a draft."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 2b: Reserve Driver ──────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/match:
+    post:
+      tags: [Passenger Booking]
+      summary: "Step 2b – Reserve a driver (manual or automatic)"
+      description: |
+        Reserves a driver for this booking for 3 minutes.
+
+        - **Manual:** reserves the driver the passenger picked.
+        - **Automatic:** the server searches (1 km, widening to 5 km) and reserves the driver with
+          the shortest ETA. If nobody is found, the booking ends as `no_driver`, nothing is
+          charged, and the app offers "Try again" (a new `POST /bookings`).
+
+        The booking stays `draft` until it is paid.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MatchRequestDto"
+            examples:
+              manual:
+                summary: Manual
+                value:
+                  mode: manual
+                  driver_id: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+              automatic:
+                summary: Automatic
+                value:
+                  mode: automatic
+      responses:
+        "200":
+          description: Driver reserved until `reserved_until`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MatchResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `DRIVER_UNAVAILABLE` – manual: the picked driver was just taken or went offline; pick another.
+            `NO_DRIVER_AVAILABLE` – automatic: nobody within 5 km; booking status is now `no_driver`.
+            `INVALID_STATUS` – booking is not a draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Step 3: Review Booking / Read Status ─────────────────────────────────
+  /api/v1/bookings/{booking_id}:
+    get:
+      tags: [Passenger Booking]
+      summary: "Step 3 – Get a booking (review screen and status polling)"
+      description: |
+        Returns the whole booking for the review screen: pickup entrance, destination, fare
+        breakdown and the reserved driver.
+
+        Also used after payment to read the status: after the checkout closes, poll every 2–3 s
+        until `status` is `assigned` (the reserved driver has been notified) or `no_driver` (rare:
+        the driver dropped out and no replacement was found; a full refund is on its way).
+
+        `driver.vehicle.plate_number` is `null` until the driver is assigned.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      responses:
+        "200":
+          description: The booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingDetailResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Cancel Booking ───────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/cancel:
+    post:
+      tags: [Passenger Booking]
+      summary: Cancel a booking (passenger)
+      description: |
+        Cancels the booking any time before the trip starts. Free within 2 minutes of assignment,
+        otherwise a cancellation fee applies (SRS section 9.2). The same endpoint is used by
+        drivers (Driver Trip API).
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelBookingRequestDto"
+      responses:
+        "200":
+          description: Booking cancelled. `fee` and `refund` show the amounts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancelBookingResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`CANNOT_CANCEL_IN_TRIP` – the trip has started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min). The role is read from the token.
+
+  parameters:
+    BookingId:
+      name: booking_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+      example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    CreateBookingRequestDto:
+      type: object
+      required: [pickup, destination, vehicle_type, passenger_count]
+      properties:
+        pickup:
+          $ref: "#/components/schemas/PickupDto"
+        destination:
+          $ref: "#/components/schemas/DestinationDto"
+        vehicle_type:
+          type: string
+          enum: [car, motorbike]
+          example: car
+        passenger_count:
+          type: integer
+          minimum: 1
+          description: Not more than the largest vehicle of that type (`TOO_MANY_PASSENGERS` otherwise).
+          example: 2
+
+    MatchRequestDto:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [manual, automatic]
+          example: automatic
+        driver_id:
+          type: string
+          format: uuid
+          description: Required when `mode` is `manual`; a driver from `GET /nearby-drivers`.
+          example: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+
+    CancelBookingRequestDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: Optional for passengers.
+          example: passenger_changed_mind
+
+    # ── Responses ────────────────────────────────────────────────────────
+    CreateBookingResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        vehicle_type:
+          type: string
+          enum: [car, motorbike]
+          example: car
+        passenger_count:
+          type: integer
+          example: 2
+        route:
+          $ref: "#/components/schemas/RouteDto"
+        fare:
+          $ref: "#/components/schemas/FareDto"
+        expires_at:
+          type: string
+          format: date-time
+          description: Draft expires at this time if unpaid (15 min after creation).
+          example: "2026-11-30T16:15:00+07:00"
+
+    NearbyDriversResponseDto:
+      type: object
+      properties:
+        radius_km:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: Radius in which the drivers were found.
+          example: 2
+        drivers:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/DriverCardDto"
+
+    MatchResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        match_method:
+          type: string
+          enum: [manual, automatic]
+          example: automatic
+        reserved_driver:
+          $ref: "#/components/schemas/DriverCardDto"
+        reserved_until:
+          type: string
+          format: date-time
+          description: Reservation ends 3 minutes after matching; pay before this time.
+          example: "2026-11-30T16:05:00+07:00"
+
+    BookingDetailResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        match_method:
+          type: string
+          enum: [manual, automatic]
+          example: automatic
+        vehicle_type:
+          type: string
+          enum: [car, motorbike]
+          example: car
+        passenger_count:
+          type: integer
+          example: 2
+        pickup:
+          $ref: "#/components/schemas/PickupDto"
+        destination:
+          $ref: "#/components/schemas/DestinationDto"
+        route:
+          $ref: "#/components/schemas/RouteDto"
+        fare:
+          $ref: "#/components/schemas/FareDto"
+        driver:
+          $ref: "#/components/schemas/BookingDriverDto"
+        reserved_until:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:05:00+07:00"
+        timestamps:
+          $ref: "#/components/schemas/BookingTimestampsDto"
+
+    CancelBookingResponseDto:
+      type: object
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          $ref: "#/components/schemas/BookingStatus"
+        fee:
+          type: integer
+          description: Cancellation fee in IDR; 0 within the free window.
+          example: 5000
+        refund:
+          type: integer
+          description: Amount refunded in IDR.
+          example: 50600
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    BookingStatus:
+      type: string
+      enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
+      example: draft
+
+    PickupDto:
+      type: object
+      required: [lat, lng]
+      properties:
+        place_id:
+          type: string
+          example: ChIJ_example_aeon_bsd
+        entrance_id:
+          type: [string, "null"]
+          description: Entrance from `GET /places/{place_id}/entrances`; `null` for a dropped pin.
+          example: ent_2
+        label:
+          type: string
+          example: Main Lobby
+        lat:
+          type: number
+          example: -6.30455
+        lng:
+          type: number
+          example: 106.64372
+        note:
+          type: [string, "null"]
+          maxLength: 200
+          description: Hint for the driver, max 200 characters.
+          example: null
+
+    DestinationDto:
+      type: object
+      required: [lat, lng]
+      properties:
+        place_id:
+          type: string
+          example: ChIJ_example_ice_bsd
+        label:
+          type: string
+          example: ICE BSD Hall 5
+        lat:
+          type: number
+          example: -6.30121
+        lng:
+          type: number
+          example: 106.6536
+
+    RouteDto:
+      type: object
+      properties:
+        distance_km:
+          type: number
+          example: 12.4
+        duration_min:
+          type: integer
+          example: 28
+        polyline:
+          type: string
+          description: Encoded route polyline. Returned by `POST /bookings` only.
+          example: rfme@cwpjS...
+
+    FareDto:
+      type: object
+      description: Calculated by the server, in IDR. The app never sends a price.
+      properties:
+        base:
+          type: integer
+          example: 8000
+        distance:
+          type: integer
+          example: 37200
+        time:
+          type: integer
+          example: 8400
+        booking_fee:
+          type: integer
+          example: 2000
+        total:
+          type: integer
+          example: 55600
+
+    VehicleDto:
+      type: object
+      properties:
+        make:
+          type: string
+          example: Toyota
+        model:
+          type: string
+          example: Avanza
+        colour:
+          type: string
+          example: Silver
+
+    DriverCardDto:
+      type: object
+      description: Driver as shown before assignment. No plate number or exact position.
+      properties:
+        driver_id:
+          type: string
+          format: uuid
+          example: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        first_name:
+          type: string
+          example: Andi
+        rating:
+          type: number
+          example: 4.8
+        profile_photo_url:
+          type: [string, "null"]
+          format: uri
+          example: https://storage.ryde.example/d/3f1b.jpg
+        vehicle:
+          $ref: "#/components/schemas/VehicleDto"
+        eta_min:
+          type: integer
+          description: Minutes to the pickup point.
+          example: 4
+
+    BookingDriverDto:
+      type: object
+      properties:
+        driver_id:
+          type: string
+          format: uuid
+          example: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        first_name:
+          type: string
+          example: Andi
+        rating:
+          type: number
+          example: 4.8
+        profile_photo_url:
+          type: [string, "null"]
+          format: uri
+          example: https://storage.ryde.example/d/3f1b.jpg
+        vehicle:
+          type: object
+          properties:
+            make:
+              type: string
+              example: Toyota
+            model:
+              type: string
+              example: Avanza
+            colour:
+              type: string
+              example: Silver
+            plate_number:
+              type: [string, "null"]
+              description: "`null` until the driver is assigned."
+              example: null
+
+    BookingTimestampsDto:
+      type: object
+      description: Each is `null` until that step happens.
+      properties:
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:02:00+07:00"
+        paid_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+        assigned_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+        arrived_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+        started_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+        completed_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+        cancelled_at:
+          type: [string, "null"]
+          format: date-time
+          example: null
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: DRIVER_UNAVAILABLE
+            message:
+              type: string
+              description: Human-readable message for the app to show.
+              example: This driver was just taken. Please pick another one.

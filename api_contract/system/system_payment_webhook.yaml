@@ -1,0 +1,151 @@
+openapi: 3.1.0
+info:
+  title: Ryde – System Payment Webhook API
+  version: 2.0.0
+  description: |
+    Server-side flow with no app screen. The payment webhook is the only endpoint; it is called
+    by the payment gateway, not by the app. The other steps are internal processes with no
+    endpoint and are listed here for implementation.
+
+    **1. Payment webhook** — `POST /webhooks/payments/{gateway}` (`xendit` or `midtrans`).
+    The server:
+    1. verifies the signature or callback token;
+    2. ignores an event it has already processed (same event ID) – still answers 200;
+    3. checks the amount against the booking;
+    4. marks the booking `paid`;
+    5. runs matching after payment.
+
+    **2. Matching after payment (internal, no endpoint):**
+    - The reserved driver is assigned (`status: assigned`), the reservation becomes final and the
+      driver gets the `booking_assigned` push notification.
+    - If the reserved driver went offline during checkout: search again from 1 km up to 5 km.
+      If nobody is found: `status: no_driver` and a full refund is created.
+
+    **3. Payout (internal, no endpoint):**
+    - Runs on `POST /bookings/{booking_id}/complete`: fare − booking fee − commission to the
+      driver's payout account. Retried 3 times, then logged for the team.
+
+    **4. Scheduler (internal, no endpoint):**
+    - Releases a reserved driver after 3 minutes without payment.
+    - Expires unpaid draft bookings after 15 minutes (`status: expired`).
+    - Sets drivers offline after 2 minutes without a location update.
+    - Closes rating windows after 24 hours.
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Payment Webhook
+    description: Payment status callbacks from Xendit and Midtrans.
+
+paths:
+  # ── Payment Webhook ──────────────────────────────────────────────────────
+  /api/v1/webhooks/payments/{gateway}:
+    post:
+      tags: [Payment Webhook]
+      summary: Payment status callback from Xendit or Midtrans
+      description: |
+        Called by Xendit or Midtrans when a payment changes. The body format is the gateway's own;
+        the schema below is simplified.
+
+        Authentication:
+        - **Xendit:** header `x-callback-token` (token from the gateway dashboard).
+        - **Midtrans:** `signature_key` field in the body.
+
+        Duplicate events also get `200` so the gateway stops retrying.
+      security:
+        - XenditCallbackToken: []
+        - {}
+      parameters:
+        - name: gateway
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [xendit, midtrans]
+          example: xendit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentWebhookRequestDto"
+      responses:
+        "200":
+          description: Received (also for duplicate events).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentWebhookResponseDto"
+        "401":
+          description: "`INVALID_SIGNATURE` – logged as a security event."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    XenditCallbackToken:
+      type: apiKey
+      in: header
+      name: x-callback-token
+      description: |
+        Token from the Xendit dashboard. Midtrans has no header; it sends `signature_key`
+        in the body instead.
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    PaymentWebhookRequestDto:
+      type: object
+      description: Simplified; the real body is in the gateway's own format.
+      properties:
+        id:
+          type: string
+          description: Gateway event ID. Used to ignore events already processed.
+          example: evt_5f2a...
+        external_id:
+          type: string
+          format: uuid
+          description: The booking ID.
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          type: string
+          example: PAID
+        amount:
+          type: integer
+          description: IDR. Checked against the booking's fare total.
+          example: 55600
+        payment_method:
+          type: string
+          example: OVO
+        paid_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:03:10+07:00"
+        signature_key:
+          type: string
+          description: Midtrans only.
+
+    # ── Responses ────────────────────────────────────────────────────────
+    PaymentWebhookResponseDto:
+      type: object
+      properties:
+        received:
+          type: boolean
+          example: true
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: INVALID_SIGNATURE
+            message:
+              type: string
+              description: Human-readable message.

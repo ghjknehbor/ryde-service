@@ -1,0 +1,144 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Passenger Payment API
+  version: 2.0.0
+  description: |
+    Payment endpoint for the Passenger App (booking step "Payment").
+
+    **Payment flow:**
+    1. `POST /bookings/{booking_id}/payment` — create the payment at Xendit or Midtrans for the
+       booking's fixed fare → hosted `checkout_url`. The app opens it.
+    2. The gateway confirms the payment to the server (payment webhook, System API).
+    3. After the checkout closes, poll `GET /bookings/{booking_id}` (Passenger Booking API)
+       every 2–3 s until `status` is:
+       - `assigned` – the reserved driver has been notified;
+       - `no_driver` – rare: the driver dropped out and no replacement was found;
+         a full refund is on its way.
+
+    The app never reports the payment as done; it only waits for the status change.
+    The checkout link expires together with the 3-minute driver reservation.
+
+    Money is whole rupiah (IDR) as integers.
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Passenger Payment
+    description: Create the payment and get the hosted checkout link.
+
+paths:
+  # ── Create Payment ───────────────────────────────────────────────────────
+  /api/v1/bookings/{booking_id}/payment:
+    post:
+      tags: [Passenger Payment]
+      summary: Create the payment and get the checkout link
+      description: |
+        Creates the payment at Xendit or Midtrans for the booking's fixed fare and returns the
+        hosted checkout link; the app opens it. The link expires together with the driver
+        reservation.
+      security:
+        - AccessToken: []
+      parameters:
+        - name: booking_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequestDto"
+      responses:
+        "201":
+          description: Payment created. Open `checkout_url`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatePaymentResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `RESERVATION_EXPIRED` – more than 3 minutes passed; call `POST /bookings/{booking_id}/match` again.
+            `ALREADY_PAID`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`GATEWAY_UNAVAILABLE`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token (exp = 15 min). The role is read from the token.
+
+  schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    CreatePaymentRequestDto:
+      type: object
+      required: [return_url]
+      properties:
+        return_url:
+          type: string
+          description: Deep link the checkout returns to.
+          example: ryde://payment-result
+
+    # ── Responses ────────────────────────────────────────────────────────
+    CreatePaymentResponseDto:
+      type: object
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+          example: b2c3d4e5-6f70-4812-9a3b-4c5d6e7f8091
+        amount:
+          type: integer
+          description: Booking fare total in IDR.
+          example: 55600
+        currency:
+          type: string
+          enum: [IDR]
+          example: IDR
+        checkout_url:
+          type: string
+          format: uri
+          description: Hosted checkout page of Xendit or Midtrans.
+          example: https://checkout.xendit.co/web/...
+        expires_at:
+          type: string
+          format: date-time
+          description: Same as the driver reservation's `reserved_until`.
+          example: "2026-11-30T16:05:00+07:00"
+
+    # ── Error envelopes ──────────────────────────────────────────────────
+    ErrorResponse:
+      type: object
+      description: Every error has this shape.
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: RESERVATION_EXPIRED
+            message:
+              type: string
+              description: Human-readable message for the app to show.
