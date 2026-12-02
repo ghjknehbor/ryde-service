@@ -1,32 +1,48 @@
 openapi: 3.1.0
 info:
   title: Ryde – Driver Trip API
-  version: 2.0.0
+  version: 3.0.0
   description: |
-    Assignment and trip endpoints for the Driver App (driver steps "Match with passenger" to
-    "Trip finished", plus cancel).
+    Ride offers, assignment and trip endpoints for the Driver App.
 
-    **Assignment:**
-    The driver is matched only AFTER the passenger has paid (manual or automatic match).
-    The driver cannot accept or decline.
-    1. Push notification (Firebase Cloud Messaging), sent by the backend as soon as the payment
-       succeeds. Payload (`BookingAssignedPushDto`):
-       `{"type": "booking_assigned", "booking_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7"}`
-    2. `GET /drivers/me/current-booking` — the assigned booking with everything needed to reach
-       the right entrance. Also called whenever the app opens, in case a notification was missed.
+    **Offer (before payment):**
+    1. Push `ride_offer` (Firebase Cloud Messaging) — driver status `available` → `offered`.
+    2. `GET /drivers/me/offers/current` — pickup entrance, destination, ETA to pickup, fare.
+    3. Within 60 s:
+       - `POST /ride-offers/{offer_id}/accept` → driver status `awaiting_payment`; the passenger
+         has 3 minutes to pay.
+       - `POST /ride-offers/{offer_id}/reject` → driver status `available`.
+       - No answer → offer `expired`, driver status `available`.
+    4. While waiting for payment, one of:
+       - Push `booking_assigned` — passenger paid; driver status `on_booking`. Continue below.
+       - Push `booking_released` — passenger didn't pay within 3 minutes, cancelled, or the
+         booking expired; driver status `available`.
 
-    **Trip:**
-    1. Drive to the pickup entrance; `POST /drivers/me/location` keeps running every 5 s
-       (Driver Availability API). Navigation opens Google Maps with the pickup coordinates.
-    2. `POST /bookings/{booking_id}/arrived` — within 100 m of the pickup point.
+    **Trip (after payment):**
+    1. `GET /drivers/me/current-booking` — the assigned booking.
+    2. Drive to the pickup entrance; `POST /drivers/me/location` keeps running every 5 s.
+    3. `POST /bookings/{booking_id}/arrived` — within 100 m of the pickup point.
        Starts the 5-minute no-show timer.
-    3. `POST /bookings/{booking_id}/start` — passenger on board. From now on neither side can cancel.
-    4. `POST /bookings/{booking_id}/complete` — within 300 m of the destination, or anywhere with
-       `reason: passenger_got_off_early`. Triggers the payout.
+    4. `POST /bookings/{booking_id}/start` — passenger on board. From now on neither side can cancel.
+    5. `POST /bookings/{booking_id}/complete` — within 300 m of the destination, or anywhere with
+       `reason: passenger_got_off_early`. Triggers the payout. Driver status `available`.
 
-    **Cancel:** `POST /bookings/{booking_id}/cancel` — any time before the trip starts; reason required.
+    **Cancel:** `POST /bookings/{booking_id}/cancel` — after accepting and before the trip starts;
+    reason required.
 
-    **Booking status:** `assigned` → `arrived` → `in_trip` → `completed`.
+    **Offer status:**
+    ```
+    pending ──accept──▶ accepted
+       ├────reject────▶ rejected
+       ├──60 s, no answer──▶ expired
+       └──passenger cancelled / booking expired──▶ withdrawn
+    ```
+    Driver status (`available`, `offered`, `awaiting_payment`, `on_booking`) is described in the
+    Driver Availability API.
+
+    **Push notifications (FCM data payloads):** `ride_offer`, `offer_withdrawn`,
+    `booking_assigned`, `booking_released` – see `components.schemas` → Push notifications.
+    The app must also call `GET /drivers/me/status` when it opens, in case a push was missed.
 
     Money is whole rupiah (IDR) as integers. Every endpoint with `{booking_id}` answers
     `404 BOOKING_NOT_FOUND` when the booking does not belong to the caller.
@@ -37,18 +53,120 @@ info:
     Base path prefix: /api/v1
 
 tags:
+  - name: Driver Offers
+    description: Receive, accept and reject ride offers.
   - name: Driver Trip
     description: Assigned booking, arrival, trip start and completion, cancellation.
 
 paths:
-  # ── Step 1: Current Booking ──────────────────────────────────────────────
+  # ── Offer Step 2: Current Offer ──────────────────────────────────────────
+  /api/v1/drivers/me/offers/current:
+    get:
+      tags: [Driver Offers]
+      summary: "Offer – Get the pending offer"
+      description: |
+        Returns the driver's pending offer with everything needed to decide. Called after the
+        `ride_offer` push, and when `GET /drivers/me/status` says `offered`.
+      security:
+        - AccessToken: []
+      responses:
+        "200":
+          description: The pending offer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RideOfferDto"
+        "204":
+          description: No pending offer. No body.
+
+  # ── Offer Step 3a: Accept ────────────────────────────────────────────────
+  /api/v1/ride-offers/{offer_id}/accept:
+    post:
+      tags: [Driver Offers]
+      summary: "Offer – Accept"
+      description: |
+        Accepts the offer. Driver status becomes `awaiting_payment`, the booking becomes
+        `driver_accepted`, and the passenger has 3 minutes (`payment_due_by`) to pay.
+        No request body.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/OfferId"
+      responses:
+        "200":
+          description: Offer accepted. Wait for `booking_assigned` or `booking_released`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptOfferResponseDto"
+        "404":
+          description: "`OFFER_NOT_FOUND` – also when the offer belongs to another driver."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `OFFER_EXPIRED` – the 60 s ran out.
+            `OFFER_WITHDRAWN` – the passenger cancelled or the booking expired.
+            `OFFER_ALREADY_ANSWERED` – the offer was already accepted or rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Offer Step 3b: Reject ────────────────────────────────────────────────
+  /api/v1/ride-offers/{offer_id}/reject:
+    post:
+      tags: [Driver Offers]
+      summary: "Offer – Reject"
+      description: |
+        Rejects the offer. Driver status goes back to `available`. The driver won't get an offer
+        for this booking again.
+        - Automatic mode: the server offers the next driver.
+        - Manual mode: the booking goes back to `draft` and the passenger picks another driver.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/OfferId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectOfferRequestDto"
+      responses:
+        "200":
+          description: Offer rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RejectOfferResponseDto"
+        "404":
+          description: "`OFFER_NOT_FOUND` – also when the offer belongs to another driver."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `OFFER_EXPIRED` – the 60 s ran out (the driver is already `available`).
+            `OFFER_WITHDRAWN` – the passenger cancelled or the booking expired.
+            `OFFER_ALREADY_ANSWERED` – the offer was already accepted or rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Trip Step 1: Current Booking ─────────────────────────────────────────
   /api/v1/drivers/me/current-booking:
     get:
       tags: [Driver Trip]
-      summary: "Step 1 – Get the assigned booking"
+      summary: "Trip Step 1 – Get the assigned booking"
       description: |
-        Returns the driver's assigned booking with everything needed to reach the right entrance.
-        Called after the `booking_assigned` push notification, and whenever the app opens.
+        Returns the driver's assigned (paid) booking with everything needed to reach the right
+        entrance. Called after the `booking_assigned` push, and when `GET /drivers/me/status`
+        says `on_booking`.
       security:
         - AccessToken: []
       responses:
@@ -59,13 +177,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/CurrentBookingResponseDto"
         "204":
-          description: The driver has no booking. No body.
+          description: The driver has no assigned booking. No body.
 
-  # ── Step 2: Arrived at Pickup ────────────────────────────────────────────
+  # ── Trip Step 3: Arrived at Pickup ───────────────────────────────────────
   /api/v1/bookings/{booking_id}/arrived:
     post:
       tags: [Driver Trip]
-      summary: "Step 2 – Arrived at pickup"
+      summary: "Trip Step 3 – Arrived at pickup"
       description: |
         Marks the driver as arrived. Accepted only within 100 m of the pickup point, checked by
         the server. Notifies the passenger and starts the 5-minute no-show timer.
@@ -105,11 +223,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  # ── Step 3: Start Trip ───────────────────────────────────────────────────
+  # ── Trip Step 4: Start Trip ──────────────────────────────────────────────
   /api/v1/bookings/{booking_id}/start:
     post:
       tags: [Driver Trip]
-      summary: "Step 3 – Start trip"
+      summary: "Trip Step 4 – Start trip"
       description: |
         Marks the passenger as on board and starts the trip. From now on neither side can cancel
         in the app. No request body.
@@ -137,15 +255,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  # ── Step 4: Complete Trip ────────────────────────────────────────────────
+  # ── Trip Step 5: Complete Trip ───────────────────────────────────────────
   /api/v1/bookings/{booking_id}/complete:
     post:
       tags: [Driver Trip]
-      summary: "Step 4 – Trip finished"
+      summary: "Trip Step 5 – Trip finished"
       description: |
         Ends the trip. Accepted within 300 m of the destination, or anywhere with
         `reason: passenger_got_off_early`. Triggers the payout: fare minus booking fee,
-        minus commission (20% in the example).
+        minus commission (20% in the example). Driver status goes back to `available`.
       security:
         - AccessToken: []
       parameters:
@@ -201,10 +319,17 @@ paths:
       tags: [Driver Trip]
       summary: Cancel a booking (driver)
       description: |
-        Cancels the booking any time before the trip starts. Drivers must give a reason.
-        `passenger_no_show` is accepted only 5 minutes after arriving. When a driver cancels for
-        any other reason, the passenger is re-matched automatically at no extra cost
-        (response `status: paid`, `rematching: true`).
+        Cancels an accepted booking any time before the trip starts. Drivers must give a reason.
+        `passenger_no_show` is accepted only 5 minutes after arriving. Driver status goes back to
+        `available`.
+
+        What happens to the passenger:
+        - **Before payment** (`driver_accepted`): like a rejection – automatic mode offers the next
+          driver (`offering`); manual mode goes back to `draft` with `last_result: driver_cancelled`.
+        - **After payment** (`assigned`, `arrived`), any reason except `passenger_no_show`: the
+          passenger is re-matched automatically at no extra cost (`offering`, `rematching: true`).
+          If nobody accepts, `no_driver` and a full refund.
+        - **`passenger_no_show`:** the booking is `cancelled`; fee rules per SRS section 9.2.
       security:
         - AccessToken: []
       parameters:
@@ -265,14 +390,63 @@ components:
         format: uuid
       description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
       example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+    OfferId:
+      name: offer_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Offer ID from the `ride_offer` push or `GET /drivers/me/offers/current`.
+      example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
 
   schemas:
     # ── Push notifications ───────────────────────────────────────────────
+    RideOfferPushDto:
+      type: object
+      description: |
+        Sent when the booking is offered to this driver (driver status → `offered`).
+        The app then calls `GET /drivers/me/offers/current`.
+      properties:
+        type:
+          type: string
+          enum: [ride_offer]
+          example: ride_offer
+        offer_id:
+          type: string
+          format: uuid
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        expires_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:03:30+07:00"
+
+    OfferWithdrawnPushDto:
+      type: object
+      description: Sent when a pending offer is withdrawn before the driver answered (driver status → `available`).
+      properties:
+        type:
+          type: string
+          enum: [offer_withdrawn]
+          example: offer_withdrawn
+        offer_id:
+          type: string
+          format: uuid
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        reason:
+          type: string
+          enum: [passenger_cancelled, booking_expired]
+          example: passenger_cancelled
+
     BookingAssignedPushDto:
       type: object
       description: |
-        Firebase Cloud Messaging payload, sent by the backend when the payment succeeds and the
-        reserved driver is assigned. The app then calls `GET /drivers/me/current-booking`.
+        Sent when the passenger's payment is confirmed (driver status → `on_booking`).
+        The app then calls `GET /drivers/me/current-booking`.
       properties:
         type:
           type: string
@@ -283,7 +457,32 @@ components:
           format: uuid
           example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
 
+    BookingReleasedPushDto:
+      type: object
+      description: Sent when an accepted booking won't go ahead (driver status `awaiting_payment` → `available`).
+      properties:
+        type:
+          type: string
+          enum: [booking_released]
+          example: booking_released
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        reason:
+          type: string
+          enum: [payment_timeout, passenger_cancelled, booking_expired]
+          example: payment_timeout
+
     # ── Requests ─────────────────────────────────────────────────────────
+    RejectOfferRequestDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: Optional free-text or code for the rejection.
+          example: too_far
+
     ArrivedRequestDto:
       type: object
       required: [lat, lng]
@@ -323,6 +522,86 @@ components:
           example: vehicle_problem
 
     # ── Responses ────────────────────────────────────────────────────────
+    RideOfferDto:
+      type: object
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        status:
+          $ref: "#/components/schemas/OfferStatus"
+        match_method:
+          type: string
+          enum: [manual, automatic]
+          description: "`manual` = the passenger picked this driver."
+          example: automatic
+        expires_at:
+          type: string
+          format: date-time
+          description: 60 s after the offer was sent. Show a countdown.
+          example: "2026-11-30T16:03:30+07:00"
+        eta_to_pickup_min:
+          type: integer
+          example: 4
+        pickup:
+          $ref: "#/components/schemas/DriverPickupDto"
+        destination:
+          $ref: "#/components/schemas/DestinationDto"
+        route:
+          $ref: "#/components/schemas/RouteDto"
+        passenger:
+          $ref: "#/components/schemas/PassengerSummaryDto"
+        fare_total:
+          type: integer
+          description: IDR.
+          example: 55600
+
+    AcceptOfferResponseDto:
+      type: object
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        status:
+          type: string
+          enum: [accepted]
+          example: accepted
+        booking_id:
+          type: string
+          format: uuid
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        driver_status:
+          type: string
+          enum: [awaiting_payment]
+          example: awaiting_payment
+        payment_due_by:
+          type: string
+          format: date-time
+          description: The driver is released if the passenger hasn't paid by then.
+          example: "2026-11-30T16:06:00+07:00"
+
+    RejectOfferResponseDto:
+      type: object
+      properties:
+        offer_id:
+          type: string
+          format: uuid
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        status:
+          type: string
+          enum: [rejected]
+          example: rejected
+        driver_status:
+          type: string
+          enum: [available]
+          example: available
+
     CurrentBookingResponseDto:
       type: object
       properties:
@@ -347,7 +626,7 @@ components:
         assigned_at:
           type: string
           format: date-time
-          example: "2026-11-30T16:03:12+07:00"
+          example: "2026-11-30T16:04:12+07:00"
 
     ArrivedResponseDto:
       type: object
@@ -413,14 +692,25 @@ components:
           example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
         status:
           type: string
-          description: "`paid` when the passenger is being re-matched."
-          example: paid
+          enum: [draft, offering, cancelled]
+          description: The booking's status after the driver cancelled (see the endpoint description).
+          example: offering
         rematching:
           type: boolean
-          description: "`true` when the passenger is re-matched automatically at no extra cost."
+          description: "`true` when the paid booking is re-matched automatically at no extra cost."
           example: true
+        driver_status:
+          type: string
+          enum: [available]
+          example: available
 
     # ── Shared objects ───────────────────────────────────────────────────
+    OfferStatus:
+      type: string
+      description: See the offer status diagram in the API description.
+      enum: [pending, accepted, rejected, expired, withdrawn]
+      example: pending
+
     DriverPickupDto:
       type: object
       properties:
@@ -461,6 +751,17 @@ components:
         lng:
           type: number
           example: 106.6536
+
+    RouteDto:
+      type: object
+      description: Pickup to destination.
+      properties:
+        distance_km:
+          type: number
+          example: 12.4
+        duration_min:
+          type: integer
+          example: 28
 
     PassengerSummaryDto:
       type: object
@@ -509,7 +810,7 @@ components:
             code:
               type: string
               description: Machine-readable error code (see each response).
-              example: TOO_FAR_FROM_PICKUP
+              example: OFFER_EXPIRED
             message:
               type: string
               description: Human-readable message for the app to show.

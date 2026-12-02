@@ -9,23 +9,47 @@ Requires Go 1.27+ and Docker.
 ```powershell
 docker compose up -d                 # PostgreSQL on :5432, applies ./migrations on first start
 $env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/ryde?sslmode=disable"
+$env:JWT_SECRET = "dev-only-jwt-secret-change-me-0123456789"          # 32+ characters
+$env:DATA_ENCRYPTION_KEY = "ZGV2LW9ubHkta2V5LWNoYW5nZS1tZS0wMTIzNDU2Nzg="  # base64 of 32 bytes, dev only
 go run ./cmd/ryde-service            # http://localhost:8080
 ```
 
-| Env var        | Default | Notes                        |
-| -------------- | ------- | ---------------------------- |
-| `DATABASE_URL` | —       | Required                     |
-| `PORT`         | `8080`  |                              |
-| `GIN_MODE`     | `debug` | `debug`, `release` or `test` |
+| Env var               | Default | Notes                                                                                                                               |
+| --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`        | —       | Required                                                                                                                            |
+| `JWT_SECRET`          | —       | Required, 32+ characters; HMAC key of all tokens                                                                                    |
+| `DATA_ENCRYPTION_KEY` | —       | Required, base64 of 32 bytes; AES-256-GCM key of `totp_secret`, `licence_number`. Rotating it invalidates every authenticator setup |
+| `PORT`                | `8080`  |                                                                                                                                     |
+| `GIN_MODE`            | `debug` | `debug`, `release` or `test`                                                                                                        |
 
 Try it (Windows PowerShell: `curl` is an alias there, so use `Invoke-RestMethod`):
 
 ```powershell
 Invoke-RestMethod http://localhost:8080/health
 
-$p = Invoke-RestMethod -Method Post http://localhost:8080/api/v1/passengers -ContentType "application/json" `
-  -Body '{"email":"budi@example.com","phone":"0812-3456-789","fullName":"Budi","password":"s3cret-pass","consentVersion":"2026-12"}'
-Invoke-RestMethod "http://localhost:8080/api/v1/passengers/$($p.id)"
+$api = "http://localhost:8080/api/v1/passenger/auth"   # drivers: /api/v1/driver/auth
+
+# 1. Register -> setup token
+$r = Invoke-RestMethod -Method Post "$api/register" -ContentType "application/json" `
+  -Body '{"email":"budi@example.com","phone":"0812-3456-789","full_name":"Budi","password":"S3cure-pass!x","consent_version":"2026-12"}'
+$setup = @{ Authorization = "Bearer $($r.setup_token)" }
+
+# 2. Start authenticator setup: add $s.secret (or open $s.otpauth_uri) in Google Authenticator
+$s = Invoke-RestMethod -Method Post "$api/totp/setup" -Headers $setup
+$s.secret
+
+# 3. Confirm with the 6-digit code from the app -> 8 backup codes, no tokens
+Invoke-RestMethod -Method Post "$api/totp/verify" -Headers $setup -ContentType "application/json" -Body '{"code":"123456"}'
+
+# Log in (every login needs the authenticator; wait for the next code after step 3)
+$m = Invoke-RestMethod -Method Post "$api/login" -ContentType "application/json" `
+  -Body '{"identifier":"budi@example.com","password":"S3cure-pass!x"}'
+$t = Invoke-RestMethod -Method Post "$api/login/2fa" -ContentType "application/json" `
+  -Body (@{ mfa_token = $m.mfa_token; code = "654321" } | ConvertTo-Json)
+
+$t = Invoke-RestMethod -Method Post "$api/refresh" -ContentType "application/json" -Body (@{ refresh_token = $t.refresh_token } | ConvertTo-Json)
+Invoke-RestMethod -Method Post "$api/logout" -Headers @{ Authorization = "Bearer $($t.access_token)" } `
+  -ContentType "application/json" -Body (@{ refresh_token = $t.refresh_token } | ConvertTo-Json)
 ```
 
 ## Database schema
@@ -45,7 +69,20 @@ go build ./...
 go vet ./...
 staticcheck ./...
 go test ./...
+
+# Coverage of the code under internal/ (the tests live in test/, so name the measured packages)
+go test -coverpkg=./internal/... -coverprofile=cover.out ./test/...
+go tool cover -func=cover.out   # per function, total on the last line
+
+# Repository SQL against a real PostgreSQL (needs docker compose up -d; not part of go test ./...)
+$env:TEST_DATABASE_URL = "postgres://postgres:postgres@localhost:5432/ryde?sslmode=disable"
+go test -tags integration -count=1 ./test/integration/
 ```
+
+All tests live in `test/`, one folder per package under test (`test/service` tests `internal/service`),
+and test only exported names (`package service_test`). `test/integration` holds the PostgreSQL tests.
+
+Known gaps (untested SQL, payout gateway, rate limiting, accepted security trade-offs): [docs/gaps.md](docs/gaps.md).
 
 ## Architecture: "MVC" in Go
 
@@ -61,9 +98,11 @@ internal/
   dto/                     request/response JSON shapes
   service/                 business logic
   repository/              SQL data access
-  model/                   domain structs and domain errors
-  security/                password hashing (Argon2id)
+  model/                   one struct per table (auth tables as views in auth.go), every DB enum, domain errors (the only model package)
+  security/                Argon2id hashing, JWT, TOTP, AES-GCM field encryption, random codes
 migrations/                ERD (database.dbml) and SQL migrations, append-only
+test/                      tests, one folder per internal package (external <pkg>_test packages)
+  integration/             repository SQL against PostgreSQL (-tags integration)
 ```
 
 `internal/` is enforced by the Go compiler: nothing outside this module can import it.
@@ -89,11 +128,42 @@ Go idioms used:
 - **Errors are values.** Domain errors are sentinel values checked with `errors.Is`; no exceptions.
 - **`context.Context` flows from the request down to SQL**, so a cancelled request cancels its query.
 
-### Adding a feature (e.g. driver)
+## Authentication
+
+Contracts: `api_contract/passenger/passenger_auth.yaml`, `api_contract/driver/driver_auth.yaml`.
+Passengers and drivers are separate accounts in separate tables; every route lives under a role prefix
+(`/api/v1/passenger/auth/...`, `/api/v1/driver/auth/...`) and every token carries the role, so a passenger
+token is rejected on a driver route.
+
+```
+register ─► setup_token (15 min)
+totp/setup  [Bearer setup_token] ─► otpauth_uri + secret (Google Authenticator)
+totp/verify [Bearer setup_token] + code ─► account active + 8 backup codes (no tokens: log in next)
+login       identifier + password ─► mfa_token (5 min)  | 403 TOTP_SETUP_REQUIRED + new setup_token
+login/2fa   mfa_token + code | backup_code ─► access token (15 min JWT) + refresh token
+refresh     rotates the refresh token; reusing a revoked one revokes all sessions of the user
+logout      [Bearer access token] revokes this device's refresh token
+```
+
+| Rule                                                                                                                                                                                                                | Where                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| One `AuthService` per role, sharing all logic; only registration differs                                                                                                                                            | `service/auth.go`, `service/{passenger,driver}.go`                             |
+| 5 wrong passwords **or wrong 2FA codes** lock the account 15 min; the count resets only after a full login. Each attempt is counted in one UPDATE _before_ it is checked, so parallel guesses cannot pass the limit | `AuthService.Login`, `LoginTwoFactor`, `AccountRepository.ReserveLoginAttempt` |
+| Unknown identifier still runs one Argon2 verify, so timing does not reveal accounts                                                                                                                                 | `AuthService.Login`                                                            |
+| TOTP: SHA-1, 6 digits, 30 s, ±1 step; a step already used is rejected (replay), including the setup code                                                                                                            | `security/totp.go`, `totp_last_used_step`                                      |
+| 5 wrong codes during setup → `TOO_MANY_ATTEMPTS`; `totp/setup` again issues a new secret and resets                                                                                                                 | `totp_failed_attempts`                                                         |
+| TOTP secret and licence number stored AES-256-GCM encrypted                                                                                                                                                         | `security/cipher.go`                                                           |
+| Backup codes and passwords stored as Argon2id hashes; refresh tokens as SHA-256 (256-bit random)                                                                                                                    | `security/`                                                                    |
+| Passwords: 8+ characters and not on the embedded common-password list (SecLists, MIT)                                                                                                                               | `security/common_passwords.txt`                                                |
+| Refresh tokens live 30 days                                                                                                                                                                                         | `service/auth.go`                                                              |
+| Driver payout account is validated but not sent anywhere yet: `payout_account_ref` stays NULL                                                                                                                       | `service/driver.go`, gap G-2                                                   |
+| Request bodies are capped at 64 KiB; validation errors name the JSON fields, never Go types                                                                                                                         | `handler/middleware.go`, `handler/errors.go`                                   |
+
+### Adding a feature (e.g. booking)
 
 1. Tables already exist in `0001_init_schema.sql`; schema changes go in a new `migrations/000N_xxx.sql`
-2. `model/driver.go` (+ errors in `model/errors.go`)
-3. `repository/driver.go`
-4. `service/driver.go` with its `DriverStore` interface, plus `driver_test.go`
-5. `dto/driver.go`, `handler/driver.go` with `RegisterRoutes`, plus `driver_test.go`
+2. The types already exist (`model/booking.go`, `model/offer.go`, enums in `model/enums.go`); add new errors in `model/errors.go`, mapped to a code in `handler/errors.go`. A new DB enum value goes in `enums.go` too: `test/model/enums_test.go` fails until both agree
+3. `repository/booking.go`
+4. `service/booking.go` with its `BookingStore` interface, plus `test/service/booking_test.go`
+5. `dto/booking.go`, `handler/booking.go` with `RegisterRoutes`, plus `test/handler/booking_test.go`; protect routes with `handler.RequireAccessToken`
 6. Add the handler to `server.Handlers` and wire it in `main.go`

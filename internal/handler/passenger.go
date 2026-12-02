@@ -4,8 +4,6 @@ package handler
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -16,21 +14,18 @@ import (
 )
 
 const (
-	passengersPath  = "/passengers"
 	passengerIDPath = "/passengers/:id"
 	passengerIDKey  = "id"
-
-	msgInternalError = "internal server error"
 )
 
 // PassengerUseCase is what PassengerHandler needs from the service layer.
 // Declared on the consumer side, like service.PassengerStore, so handler tests can use a fake.
 type PassengerUseCase interface {
-	Register(ctx context.Context, in service.RegisterPassengerInput) (model.Passenger, error)
+	Register(ctx context.Context, in service.RegisterPassengerInput) (service.RegisteredPassenger, error)
 	Get(ctx context.Context, id string) (model.Passenger, error)
 }
 
-// PassengerHandler serves the /passengers endpoints.
+// PassengerHandler serves passenger registration and the /passengers endpoints.
 type PassengerHandler struct {
 	passengers PassengerUseCase
 }
@@ -42,30 +37,32 @@ func NewPassengerHandler(passengers PassengerUseCase) *PassengerHandler {
 
 // RegisterRoutes mounts the passenger endpoints on the given group (e.g. /api/v1).
 func (h *PassengerHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	rg.POST(passengersPath, h.create)
+	rg.POST(PassengerAuthPrefix+registerPath, h.register)
 	rg.GET(passengerIDPath, h.get)
 }
 
-// create handles POST /passengers.
-func (h *PassengerHandler) create(c *gin.Context) {
-	var req dto.CreatePassengerRequest
+// register handles POST /passenger/auth/register (registration step 1).
+func (h *PassengerHandler) register(c *gin.Context) {
+	var req dto.RegisterPassengerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: err.Error()})
+		writeBindingError(c, err)
 		return
 	}
 
-	passenger, err := h.passengers.Register(c.Request.Context(), service.RegisterPassengerInput{
-		Email:          req.Email,
-		Phone:          req.Phone,
-		FullName:       req.FullName,
-		Password:       req.Password,
-		ConsentVersion: req.ConsentVersion,
+	registered, err := h.passengers.Register(c.Request.Context(), service.RegisterPassengerInput{
+		AccountInput: accountInput(req.AccountRequest),
 	})
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, dto.NewPassengerResponse(passenger))
+	c.JSON(http.StatusCreated, dto.RegisterPassengerResponse{
+		UserID:              registered.Passenger.ID,
+		Role:                string(model.RolePassenger),
+		Status:              dto.StatusTOTPSetupRequired,
+		SetupToken:          registered.SetupToken.Token,
+		SetupTokenExpiresIn: seconds(registered.SetupToken.ExpiresIn),
+	})
 }
 
 // get handles GET /passengers/:id.
@@ -78,18 +75,13 @@ func (h *PassengerHandler) get(c *gin.Context) {
 	c.JSON(http.StatusOK, dto.NewPassengerResponse(passenger))
 }
 
-// writeError maps domain errors to HTTP status codes, like @ControllerAdvice.
-// Unknown errors are logged and hidden behind a generic 500 so internals never leak to clients.
-func writeError(c *gin.Context, err error) {
-	switch {
-	case errors.Is(err, model.ErrInvalidInput):
-		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Error: err.Error()})
-	case errors.Is(err, model.ErrPassengerNotFound):
-		c.JSON(http.StatusNotFound, dto.ErrorResponse{Error: err.Error()})
-	case errors.Is(err, model.ErrEmailTaken), errors.Is(err, model.ErrPhoneTaken):
-		c.JSON(http.StatusConflict, dto.ErrorResponse{Error: err.Error()})
-	default:
-		slog.ErrorContext(c.Request.Context(), "request failed", "path", c.FullPath(), "error", err)
-		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: msgInternalError})
+// accountInput maps the registration fields both roles share.
+func accountInput(req dto.AccountRequest) service.AccountInput {
+	return service.AccountInput{
+		Email:          req.Email,
+		Phone:          req.Phone,
+		FullName:       req.FullName,
+		Password:       req.Password,
+		ConsentVersion: req.ConsentVersion,
 	}
 }

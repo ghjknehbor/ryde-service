@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ryde – Passenger Places API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Place search and pickup entrances for the Passenger App (booking step "Choose pickup location").
 
