@@ -67,7 +67,7 @@ func (r *PassengerRepository) GetByID(ctx context.Context, id string) (model.Pas
 		WHERE id = $1 AND deleted_at IS NULL`
 
 	p, err := scanPassenger(r.pool.QueryRow(ctx, query, id))
-	if pgErr, ok := asPgError(err); errors.Is(err, pgx.ErrNoRows) || (ok && pgErr.Code == invalidTextRepresentation) {
+	if isNotFound(err) {
 		return model.Passenger{}, model.ErrPassengerNotFound
 	}
 	if err != nil {

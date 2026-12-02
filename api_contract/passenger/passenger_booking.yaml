@@ -1,28 +1,48 @@
 openapi: 3.1.0
 info:
   title: Ryde – Passenger Booking API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Booking, driver matching, review and cancellation endpoints for the Passenger App.
 
     **Booking flow:**
     1. `POST /bookings` — create a draft booking; the server calculates route and fare.
-       The draft expires after 15 minutes if it isn't paid.
-    2. Match a driver (reserved for 3 minutes, before payment):
-       - **Manual:** `GET /bookings/{booking_id}/nearby-drivers`, then
-         `POST /bookings/{booking_id}/match` with `mode: manual` and the picked `driver_id`.
-       - **Automatic:** `POST /bookings/{booking_id}/match` with `mode: automatic`.
-    3. `GET /bookings/{booking_id}` — review screen (pickup entrance, destination, fare, driver).
-    4. Pay with `POST /bookings/{booking_id}/payment` (Passenger Payment API), then poll
-       `GET /bookings/{booking_id}` every 2–3 s until `status` is `assigned` or `no_driver`.
+    2. Start matching with `POST /bookings/{booking_id}/match`:
+       - **Manual:** `GET /bookings/{booking_id}/nearby-drivers`, then `match` with `mode: manual`
+         and the picked `driver_id`. The offer goes to that driver only.
+       - **Automatic:** `match` with `mode: automatic`. The server offers the booking to one
+         driver at a time, shortest ETA first, searching from 1 km and widening to 5 km.
+    3. "Finding driver" screen — status `offering`. Poll `GET /bookings/{booking_id}` every 2–3 s.
+       Each driver has 60 s to accept or reject.
+       - **Manual, driver rejects or doesn't answer:** the booking goes back to `draft`;
+         `matching.last_result` says why. The passenger picks another driver (step 2).
+       - **Automatic, driver rejects or doesn't answer:** the server offers the next driver.
+         The passenger only sees `offering`. Nobody left within 5 km → `no_driver`.
+    4. Driver accepts — status `driver_accepted`. The review screen shows the driver and fare.
+       The passenger has 3 minutes (`payment_due_by`) to pay.
+    5. Pay with `POST /bookings/{booking_id}/payment` (Passenger Payment API), then poll
+       `GET /bookings/{booking_id}` until `status` is `assigned`. Tracking starts.
 
     **Cancel:** `POST /bookings/{booking_id}/cancel` — any time before the trip starts.
 
-    In both match modes a driver is found and reserved BEFORE payment. The driver is not
-    notified until the payment succeeds.
+    **Booking status:**
+    ```
+    draft ──match──▶ offering ──driver accepts──▶ driver_accepted ──payment confirmed──▶ assigned
+                                                                                          │
+                       completed ◀── in_trip ◀── arrived ◀────────────────────────────────┘
 
-    **Booking status:** `draft` → `paid` → `assigned` → `arrived` → `in_trip` → `completed`.
-    Side states: `no_driver`, `expired`, `cancelled`.
+    offering        → draft            manual: driver rejected or didn't answer within 60 s
+    offering        → no_driver        automatic: nobody within 5 km accepted
+    driver_accepted → draft            not paid within 3 min of acceptance (payment_timeout),
+                                       or manual: driver cancelled before payment
+    driver_accepted → offering         automatic: driver cancelled before payment; next driver
+    draft / offering / driver_accepted → expired   not paid 15 min after the booking was created
+    assigned / arrived → offering      driver cancelled; automatic re-match, already paid
+                                       (nobody accepts → no_driver + full refund)
+    any status before in_trip → cancelled
+    ```
+    The driver's own status (`available`, `offered`, `awaiting_payment`, …) is described in the
+    Driver Availability API.
 
     Conventions: money is whole rupiah (IDR) as integers; times are ISO 8601 with WIB offset
     (+07:00); IDs are UUIDs. Every endpoint with `{booking_id}` answers `404 BOOKING_NOT_FOUND`
@@ -46,8 +66,8 @@ paths:
       summary: "Step 1 – Create a draft booking"
       description: |
         Creates a draft booking once pickup, destination, vehicle type and seats are chosen. The
-        server calculates the route and the fare; the app never sends a price. The draft expires
-        after 15 minutes if it isn't paid.
+        server calculates the route and the fare; the app never sends a price. The booking expires
+        15 minutes after creation if it isn't paid.
       security:
         - AccessToken: []
       requestBody:
@@ -84,9 +104,10 @@ paths:
       tags: [Passenger Booking]
       summary: "Step 2a – List nearby drivers (manual mode only)"
       description: |
-        Lists up to 10 eligible drivers near the pickup point (online, active, no booking, right
-        vehicle type, enough seats), searching from 1 km and widening by 1 km up to 5 km.
-        No plate number or exact position is shown.
+        Lists up to 10 eligible drivers near the pickup point, searching from 1 km and widening by
+        1 km up to 5 km. Eligible: driver status `available` (online, no pending offer, no booking),
+        right vehicle type, enough seats. Drivers who already rejected or didn't answer an offer
+        for this booking are left out. No plate number or exact position is shown.
 
         An empty `drivers` list with `radius_km: 5` means nobody is nearby.
       security:
@@ -107,26 +128,30 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`INVALID_STATUS` – booking is no longer a draft."
+          description: "`INVALID_STATUS` – booking is not `draft`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  # ── Step 2b: Reserve Driver ──────────────────────────────────────────────
+  # ── Step 2b: Start Matching ──────────────────────────────────────────────
   /api/v1/bookings/{booking_id}/match:
     post:
       tags: [Passenger Booking]
-      summary: "Step 2b – Reserve a driver (manual or automatic)"
+      summary: "Step 2b – Send the booking to drivers (manual or automatic)"
       description: |
-        Reserves a driver for this booking for 3 minutes.
+        Starts matching and moves the booking to `offering`. No driver is reserved yet; a driver
+        is attached only when they accept.
 
-        - **Manual:** reserves the driver the passenger picked.
-        - **Automatic:** the server searches (1 km, widening to 5 km) and reserves the driver with
-          the shortest ETA. If nobody is found, the booking ends as `no_driver`, nothing is
-          charged, and the app offers "Try again" (a new `POST /bookings`).
+        - **Manual:** sends an offer to the driver the passenger picked. If that driver rejects or
+          doesn't answer within 60 s, the booking goes back to `draft` with
+          `matching.last_result` set, and the passenger picks another driver.
+        - **Automatic:** the server sends the offer to one driver at a time (shortest ETA first,
+          1 km widening to 5 km), 60 s each, skipping drivers who already rejected or didn't
+          answer. When nobody is left, the booking ends as `no_driver`, nothing is charged, and the
+          app offers "Try again" (a new `POST /bookings`).
 
-        The booking stays `draft` until it is paid.
+        Follow the result with `GET /bookings/{booking_id}`.
       security:
         - AccessToken: []
       parameters:
@@ -149,7 +174,7 @@ paths:
                   mode: automatic
       responses:
         "200":
-          description: Driver reserved until `reserved_until`.
+          description: Matching started. Booking status is `offering`.
           content:
             application/json:
               schema:
@@ -162,28 +187,33 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: |
-            `DRIVER_UNAVAILABLE` – manual: the picked driver was just taken or went offline; pick another.
-            `NO_DRIVER_AVAILABLE` – automatic: nobody within 5 km; booking status is now `no_driver`.
-            `INVALID_STATUS` – booking is not a draft.
+            `DRIVER_UNAVAILABLE` – manual: the picked driver is no longer `available` (got another
+            offer, took a booking or went offline); pick another.
+            `NO_DRIVER_AVAILABLE` – automatic: no eligible driver within 5 km; booking status is now `no_driver`.
+            `INVALID_STATUS` – booking is not `draft`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  # ── Step 3: Review Booking / Read Status ─────────────────────────────────
+  # ── Step 3–4: Waiting, Review, Status Polling ────────────────────────────
   /api/v1/bookings/{booking_id}:
     get:
       tags: [Passenger Booking]
-      summary: "Step 3 – Get a booking (review screen and status polling)"
+      summary: "Steps 3–5 – Get a booking (finding driver, review, status after payment)"
       description: |
-        Returns the whole booking for the review screen: pickup entrance, destination, fare
-        breakdown and the reserved driver.
+        Returns the whole booking. Poll every 2–3 s:
 
-        Also used after payment to read the status: after the checkout closes, poll every 2–3 s
-        until `status` is `assigned` (the reserved driver has been notified) or `no_driver` (rare:
-        the driver dropped out and no replacement was found; a full refund is on its way).
+        - **`offering`** ("Finding driver" screen): `matching.offer_expires_at` is when the current
+          offer runs out. In manual mode `driver` shows the picked driver; in automatic mode
+          `driver` is `null`.
+        - **Back to `draft`**: `matching.last_result` is `driver_rejected`, `driver_no_response`,
+          `driver_cancelled` (manual) or `payment_timeout` (both modes). Show it and let the passenger pick another driver.
+        - **`driver_accepted`** (review screen): `driver` is filled in; pay before `payment_due_by`.
+        - **After payment:** wait for `assigned` (driver notified, tracking can start) or, rarely,
+          `no_driver` (driver was lost and nobody else accepted; a full refund is on its way).
 
-        `driver.vehicle.plate_number` is `null` until the driver is assigned.
+        `driver.vehicle.plate_number` is `null` until the booking is `assigned`.
       security:
         - AccessToken: []
       parameters:
@@ -195,6 +225,50 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BookingDetailResponseDto"
+              examples:
+                offering:
+                  summary: Finding driver (automatic)
+                  value:
+                    booking_id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    status: offering
+                    matching:
+                      method: automatic
+                      offer_expires_at: "2026-11-30T16:03:30+07:00"
+                      last_result: null
+                    driver: null
+                    payment_due_by: null
+                backToDraft:
+                  summary: Manual – driver rejected, pick another
+                  value:
+                    booking_id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    status: draft
+                    matching:
+                      method: manual
+                      offer_expires_at: null
+                      last_result: driver_rejected
+                    driver: null
+                    payment_due_by: null
+                driverAccepted:
+                  summary: Driver accepted – review and pay
+                  value:
+                    booking_id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                    status: driver_accepted
+                    matching:
+                      method: automatic
+                      offer_expires_at: null
+                      last_result: null
+                    driver:
+                      driver_id: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                      first_name: Andi
+                      rating: 4.8
+                      profile_photo_url: https://storage.ryde.example/d/3f1b.jpg
+                      eta_min: 4
+                      vehicle:
+                        make: Toyota
+                        model: Avanza
+                        colour: Silver
+                        plate_number: null
+                    payment_due_by: "2026-11-30T16:06:00+07:00"
         "404":
           description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
           content:
@@ -208,9 +282,15 @@ paths:
       tags: [Passenger Booking]
       summary: Cancel a booking (passenger)
       description: |
-        Cancels the booking any time before the trip starts. Free within 2 minutes of assignment,
-        otherwise a cancellation fee applies (SRS section 9.2). The same endpoint is used by
-        drivers (Driver Trip API).
+        Cancels the booking any time before the trip starts.
+
+        - **Before payment** (`draft`, `offering`, `driver_accepted`): free, nothing was charged.
+          A pending offer is withdrawn and an accepted driver is released (driver status back to
+          `available`).
+        - **After assignment:** free within 2 minutes of assignment, otherwise a cancellation fee
+          applies (SRS section 9.2).
+
+        The same endpoint is used by drivers (Driver Trip API).
       security:
         - AccessToken: []
       parameters:
@@ -326,8 +406,8 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: Draft expires at this time if unpaid (15 min after creation).
-          example: "2026-11-30T16:15:00+07:00"
+          description: The booking expires at this time if unpaid (15 min after creation).
+          example: "2026-11-30T16:17:00+07:00"
 
     NearbyDriversResponseDto:
       type: object
@@ -343,6 +423,19 @@ components:
           maxItems: 10
           items:
             $ref: "#/components/schemas/DriverCardDto"
+          example:
+            - driver_id: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+              first_name: Andi
+              rating: 4.8
+              profile_photo_url: https://storage.ryde.example/d/3f1b.jpg
+              vehicle: {make: Toyota, model: Avanza, colour: Silver}
+              eta_min: 4
+            - driver_id: 9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+              first_name: Sari
+              rating: 4.9
+              profile_photo_url: null
+              vehicle: {make: Honda, model: Mobilio, colour: White}
+              eta_min: 6
 
     MatchResponseDto:
       type: object
@@ -353,17 +446,13 @@ components:
           example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
         status:
           $ref: "#/components/schemas/BookingStatus"
-        match_method:
-          type: string
-          enum: [manual, automatic]
-          example: automatic
-        reserved_driver:
-          $ref: "#/components/schemas/DriverCardDto"
-        reserved_until:
-          type: string
-          format: date-time
-          description: Reservation ends 3 minutes after matching; pay before this time.
-          example: "2026-11-30T16:05:00+07:00"
+        matching:
+          $ref: "#/components/schemas/MatchingDto"
+        offered_driver:
+          description: Manual mode only – the driver who got the offer. `null` in automatic mode.
+          oneOf:
+            - $ref: "#/components/schemas/DriverCardDto"
+            - type: "null"
 
     BookingDetailResponseDto:
       type: object
@@ -374,10 +463,8 @@ components:
           example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
         status:
           $ref: "#/components/schemas/BookingStatus"
-        match_method:
-          type: string
-          enum: [manual, automatic]
-          example: automatic
+        matching:
+          $ref: "#/components/schemas/MatchingDto"
         vehicle_type:
           type: string
           enum: [car, motorbike]
@@ -394,11 +481,17 @@ components:
         fare:
           $ref: "#/components/schemas/FareDto"
         driver:
-          $ref: "#/components/schemas/BookingDriverDto"
-        reserved_until:
-          type: string
+          description: |
+            `offering` + manual: the picked driver. `driver_accepted` and later: the accepted driver.
+            Otherwise `null`.
+          oneOf:
+            - $ref: "#/components/schemas/BookingDriverDto"
+            - type: "null"
+        payment_due_by:
+          type: [string, "null"]
           format: date-time
-          example: "2026-11-30T16:05:00+07:00"
+          description: Set in `driver_accepted` – 3 minutes after the driver accepted.
+          example: "2026-11-30T16:06:00+07:00"
         timestamps:
           $ref: "#/components/schemas/BookingTimestampsDto"
 
@@ -413,18 +506,43 @@ components:
           $ref: "#/components/schemas/BookingStatus"
         fee:
           type: integer
-          description: Cancellation fee in IDR; 0 within the free window.
+          description: Cancellation fee in IDR; 0 before payment and within the free window.
           example: 5000
         refund:
           type: integer
-          description: Amount refunded in IDR.
+          description: Amount refunded in IDR; 0 before payment.
           example: 50600
 
     # ── Shared objects ───────────────────────────────────────────────────
     BookingStatus:
       type: string
-      enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
-      example: draft
+      description: See the status diagram in the API description.
+      enum: [draft, offering, driver_accepted, assigned, arrived, in_trip, completed, no_driver, expired, cancelled]
+      example: offering
+
+    MatchingDto:
+      type: object
+      description: Matching state of the booking. All fields are `null` before the first `match`.
+      properties:
+        method:
+          type: [string, "null"]
+          enum: [manual, automatic, null]
+          example: automatic
+        offer_expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: In `offering` – when the current driver's 60 s to answer run out.
+          example: "2026-11-30T16:03:30+07:00"
+        last_result:
+          type: [string, "null"]
+          enum: [driver_rejected, driver_no_response, driver_cancelled, payment_timeout, null]
+          description: |
+            Why the booking went back to `draft`:
+            `driver_rejected` – the picked driver rejected (manual);
+            `driver_no_response` – the picked driver didn't answer within 60 s (manual);
+            `driver_cancelled` – the picked driver accepted, then cancelled before payment (manual);
+            `payment_timeout` – the driver accepted but the passenger didn't pay within 3 minutes.
+          example: null
 
     PickupDto:
       type: object
@@ -558,6 +676,10 @@ components:
           type: [string, "null"]
           format: uri
           example: https://storage.ryde.example/d/3f1b.jpg
+        eta_min:
+          type: integer
+          description: Minutes to the pickup point.
+          example: 4
         vehicle:
           type: object
           properties:
@@ -572,7 +694,7 @@ components:
               example: Silver
             plate_number:
               type: [string, "null"]
-              description: "`null` until the driver is assigned."
+              description: "`null` until the booking is `assigned`."
               example: null
 
     BookingTimestampsDto:
@@ -583,6 +705,10 @@ components:
           type: string
           format: date-time
           example: "2026-11-30T16:02:00+07:00"
+        driver_accepted_at:
+          type: [string, "null"]
+          format: date-time
+          example: "2026-11-30T16:03:00+07:00"
         paid_at:
           type: [string, "null"]
           format: date-time

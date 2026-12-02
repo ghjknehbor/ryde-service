@@ -1,27 +1,29 @@
 openapi: 3.1.0
 info:
   title: Ryde – Passenger Authentication API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Registration, authenticator (TOTP) setup, login and session endpoints for the Passenger App.
 
     **Registration (3-step):**
-    1. `POST /passengers/register` — create the account → short-lived `setup_token` (15 min).
-    2. `POST /auth/totp/setup` — start authenticator setup (Bearer `setup_token`) → `otpauth_uri` + `secret`.
-    3. `POST /auth/totp/verify` — confirm the first 6-digit code (Bearer `setup_token`) →
-       account active, 8 backup codes, access + refresh token.
+    1. `POST /passenger/auth/register` — create the account → short-lived `setup_token` (15 min).
+    2. `POST /passenger/auth/totp/setup` — start authenticator setup (Bearer `setup_token`) → `otpauth_uri` + `secret`.
+    3. `POST /passenger/auth/totp/verify` — confirm the first 6-digit code (Bearer `setup_token`) →
+       account active, 8 backup codes. No tokens: the user then logs in (2-step) like every later login.
 
     **Login (2-step):**
-    1. `POST /auth/login` — validate email/phone + password → short-lived `mfa_token` (5 min).
-    2. `POST /auth/login/2fa` — validate authenticator code or one backup code → access + refresh token.
+    1. `POST /passenger/auth/login` — validate email/phone + password → short-lived `mfa_token` (5 min).
+    2. `POST /passenger/auth/login/2fa` — validate authenticator code or one backup code → access + refresh token.
 
     **Session:**
-    - `POST /auth/refresh` — rotate the refresh token, get a new access token.
-    - `POST /auth/logout` — revoke this device's refresh token.
+    - `POST /passenger/auth/refresh` — rotate the refresh token, get a new access token.
+    - `POST /passenger/auth/logout` — revoke this device's refresh token.
 
     Token lifetimes: access token 15 min, `setup_token` 15 min, `mfa_token` 5 min.
-    The role (`PASSENGER` / `DRIVER`) is read from the token, never from the request.
-    The `/auth/*` endpoints are the same for the Driver App.
+    The role comes from the path prefix (`/passenger/auth/...`) and is carried in every token; a token is
+    rejected under the other role's prefix. Passenger and driver are separate accounts: the same email
+    or phone can be registered once as passenger and once as driver.
+    The Driver App uses the same endpoints under `/driver/auth/`.
 
     Conventions: JSON bodies; IDs are UUIDs; times are ISO 8601 with WIB offset (+07:00).
 
@@ -33,13 +35,13 @@ tags:
 
 paths:
   # ── Registration Step 1: Register ────────────────────────────────────────
-  /api/v1/passengers/register:
+  /api/v1/passenger/auth/register:
     post:
       tags: [Passenger Auth]
       summary: "Registration Step 1 – Register a passenger"
       description: |
         Creates a passenger account. The account can't be used until the authenticator is set up,
-        so the response returns a short-lived `setup_token` (15 min) for `POST /auth/totp/setup`.
+        so the response returns a short-lived `setup_token` (15 min) for `POST /passenger/auth/totp/setup`.
       security: []
       requestBody:
         required: true
@@ -70,7 +72,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
 
   # ── Registration Step 2: Start Authenticator Setup ───────────────────────
-  /api/v1/auth/totp/setup:
+  /api/v1/passenger/auth/totp/setup:
     post:
       tags: [Passenger Auth]
       summary: "Registration Step 2 – Start authenticator setup"
@@ -101,14 +103,14 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
 
   # ── Registration Step 3: Verify First Code ───────────────────────────────
-  /api/v1/auth/totp/verify:
+  /api/v1/passenger/auth/totp/verify:
     post:
       tags: [Passenger Auth]
       summary: "Registration Step 3 – Verify the first authenticator code"
       description: |
         Checks the first 6-digit code from the authenticator. On success the account becomes active,
-        8 one-time backup codes are returned (shown once, stored only as hashes), and the user is
-        logged in.
+        8 one-time backup codes are returned (shown once, stored only as hashes). No tokens are
+        issued: the app sends the user to the login screen, and every login needs the authenticator.
       security:
         - SetupToken: []
       requestBody:
@@ -119,7 +121,7 @@ paths:
               $ref: "#/components/schemas/TotpVerifyRequestDto"
       responses:
         "200":
-          description: Account active. Backup codes and tokens issued.
+          description: Account active. Backup codes issued; log in next.
           content:
             application/json:
               schema:
@@ -138,13 +140,13 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
 
   # ── Login Step 1: Credentials ────────────────────────────────────────────
-  /api/v1/auth/login:
+  /api/v1/passenger/auth/login:
     post:
       tags: [Passenger Auth]
       summary: "Login Step 1 – Email/phone and password"
       description: |
         Checks email or phone and password. Returns a short-lived `mfa_token` (5 min) for
-        `POST /auth/login/2fa`. Five wrong passwords lock the account for 15 minutes.
+        `POST /passenger/auth/login/2fa`. Five wrong passwords lock the account for 15 minutes.
       security: []
       requestBody:
         required: true
@@ -179,7 +181,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
 
   # ── Login Step 2: Authenticator or Backup Code ───────────────────────────
-  /api/v1/auth/login/2fa:
+  /api/v1/passenger/auth/login/2fa:
     post:
       tags: [Passenger Auth]
       summary: "Login Step 2 – Verify authenticator code or backup code"
@@ -208,9 +210,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "400":
+          description: "`VALIDATION_ERROR` – neither or both of `code` and `backup_code` sent."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "423":
+          description: |
+            `ACCOUNT_LOCKED` – wrong codes count toward the same limit as wrong passwords
+            (5 in a row lock the account for 15 minutes); body includes `locked_until`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   # ── Session: Refresh ─────────────────────────────────────────────────────
-  /api/v1/auth/refresh:
+  /api/v1/passenger/auth/refresh:
     post:
       tags: [Passenger Auth]
       summary: Refresh the access token
@@ -241,7 +257,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
 
   # ── Session: Logout ──────────────────────────────────────────────────────
-  /api/v1/auth/logout:
+  /api/v1/passenger/auth/logout:
     post:
       tags: [Passenger Auth]
       summary: Log out this device
@@ -257,6 +273,12 @@ paths:
       responses:
         "204":
           description: Logged out. No body.
+        "401":
+          description: "`UNAUTHORIZED` – access token missing, expired or for the other role."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
 components:
   securitySchemes:
@@ -265,15 +287,15 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Access token (exp = 15 min) from `POST /auth/login/2fa`, `POST /auth/totp/verify`
-        or `POST /auth/refresh`. The role is read from the token.
+        Access token (exp = 15 min) from `POST /passenger/auth/login/2fa` or `POST /passenger/auth/refresh`.
+        The role is read from the token and must match the path prefix.
     SetupToken:
       type: http
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Short-lived `setup_token` (exp = 15 min) from `POST /passengers/register`.
-        Valid only for `POST /auth/totp/setup` and `POST /auth/totp/verify`.
+        Short-lived `setup_token` (exp = 15 min) from `POST /passenger/auth/register`.
+        Valid only for `POST /passenger/auth/totp/setup` and `POST /passenger/auth/totp/verify`.
 
   schemas:
     # ── Requests ─────────────────────────────────────────────────────────
@@ -331,7 +353,7 @@ components:
       properties:
         mfa_token:
           type: string
-          description: Token from `POST /auth/login` (exp = 5 min).
+          description: Token from `POST /passenger/auth/login` (exp = 5 min).
           example: eyJhbGciOi...
         code:
           type: string
@@ -378,7 +400,7 @@ components:
           example: totp_setup_required
         setup_token:
           type: string
-          description: Pass as Bearer to `POST /auth/totp/setup` and `POST /auth/totp/verify`.
+          description: Pass as Bearer to `POST /passenger/auth/totp/setup` and `POST /passenger/auth/totp/verify`.
           example: eyJhbGciOi...
         setup_token_expires_in:
           type: integer
@@ -410,23 +432,13 @@ components:
           items:
             type: string
           example: [7KQ2-9XMA, P4ZT-2LWC, H8RN-6DVE, Q3JF-8KTS, M9BX-4GHU, C2WY-7NPA, V6LD-3ERQ, T5HK-1ZMB]
-        access_token:
-          type: string
-          example: eyJhbGciOi...
-        refresh_token:
-          type: string
-          example: rt_9f8e7d...
-        expires_in:
-          type: integer
-          description: Access token lifetime in seconds.
-          example: 900
 
     LoginResponseDto:
       type: object
       properties:
         mfa_token:
           type: string
-          description: Short-lived token (exp = 5 min). Pass in the body of `POST /auth/login/2fa`.
+          description: Short-lived token (exp = 5 min). Pass in the body of `POST /passenger/auth/login/2fa`.
           example: eyJhbGciOi...
         expires_in:
           type: integer

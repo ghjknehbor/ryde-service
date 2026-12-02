@@ -4,25 +4,8 @@ package service
 import (
 	"context"
 	"fmt"
-	"regexp"
-	"strings"
-	"time"
 
 	"ryde-service/internal/model"
-)
-
-const (
-	indonesiaPrefix      = "+62"
-	indonesiaPrefixPlain = "62"
-	localTrunkPrefix     = "0"
-	minPasswordLength    = 8
-)
-
-var (
-	// normalizedPhone is +62 followed by 8 to 13 digits.
-	normalizedPhone = regexp.MustCompile(`^\+62[0-9]{8,13}$`)
-	// phoneSeparators are characters people type inside phone numbers.
-	phoneSeparators = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "", ".", "")
 )
 
 // PassengerStore is what PassengerService needs from the data layer.
@@ -40,79 +23,70 @@ type PasswordHasher interface {
 	Hash(password string) (string, error)
 }
 
+// SetupTokenIssuer issues the short-lived token for the authenticator setup that follows
+// registration. AuthService satisfies it.
+type SetupTokenIssuer interface {
+	IssueSetupToken(userID string) (IssuedToken, error)
+}
+
 // RegisterPassengerInput is the data needed to create a passenger account.
 type RegisterPassengerInput struct {
-	Email          string
-	Phone          string
-	FullName       string
-	Password       string
-	ConsentVersion string
+	AccountInput
+}
+
+// RegisteredPassenger is the new account and the token for the authenticator setup.
+type RegisteredPassenger struct {
+	Passenger  model.Passenger
+	SetupToken IssuedToken
 }
 
 // PassengerService implements the passenger use cases.
 type PassengerService struct {
-	store  PassengerStore
-	hasher PasswordHasher
+	store       PassengerStore
+	hasher      PasswordHasher
+	setupTokens SetupTokenIssuer
+	now         Clock
 }
 
-// NewPassengerService returns a PassengerService backed by the given store and hasher.
-func NewPassengerService(store PassengerStore, hasher PasswordHasher) *PassengerService {
-	return &PassengerService{store: store, hasher: hasher}
+// NewPassengerService returns a PassengerService backed by the given store, hasher and token issuer.
+func NewPassengerService(store PassengerStore, hasher PasswordHasher, setupTokens SetupTokenIssuer, now Clock) *PassengerService {
+	return &PassengerService{store: store, hasher: hasher, setupTokens: setupTokens, now: clockOrDefault(now)}
 }
 
-// Register validates and normalizes the input, hashes the password and stores the passenger.
+// Register validates and normalizes the input, hashes the password, stores the passenger and
+// issues a setup token. The account cannot log in until the authenticator setup is finished.
 // The consent time is the registration time.
-// It returns model.ErrInvalidInput for bad input, and model.ErrEmailTaken or
-// model.ErrPhoneTaken when the email or phone is already registered.
-func (s *PassengerService) Register(ctx context.Context, in RegisterPassengerInput) (model.Passenger, error) {
-	email := strings.ToLower(strings.TrimSpace(in.Email))
-	fullName := strings.TrimSpace(in.FullName)
-	consentVersion := strings.TrimSpace(in.ConsentVersion)
-	if email == "" || fullName == "" || consentVersion == "" {
-		return model.Passenger{}, fmt.Errorf("%w: email, full name and consent version are required", model.ErrInvalidInput)
-	}
-	if len(in.Password) < minPasswordLength {
-		return model.Passenger{}, fmt.Errorf("%w: password must have at least %d characters", model.ErrInvalidInput, minPasswordLength)
-	}
-	phone, err := NormalizePhone(in.Phone)
+// It returns model.ErrInvalidInput or model.ErrWeakPassword for bad input, and model.ErrEmailTaken
+// or model.ErrPhoneTaken when the email or phone is already registered as a passenger.
+func (s *PassengerService) Register(ctx context.Context, in RegisterPassengerInput) (RegisteredPassenger, error) {
+	account, err := validateAccount(in.AccountInput)
 	if err != nil {
-		return model.Passenger{}, err
+		return RegisteredPassenger{}, err
 	}
-
 	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
-		return model.Passenger{}, fmt.Errorf("service: hash password: %w", err)
+		return RegisteredPassenger{}, fmt.Errorf("service: hash password: %w", err)
 	}
 
-	return s.store.Create(ctx, model.Passenger{
-		Email:          email,
-		Phone:          phone,
-		FullName:       fullName,
+	passenger, err := s.store.Create(ctx, model.Passenger{
+		Email:          account.Email,
+		Phone:          account.Phone,
+		FullName:       account.FullName,
 		PasswordHash:   hash,
-		ConsentVersion: consentVersion,
-		ConsentAt:      time.Now(),
+		ConsentVersion: account.ConsentVersion,
+		ConsentAt:      s.now(),
 	})
+	if err != nil {
+		return RegisteredPassenger{}, err
+	}
+	setup, err := s.setupTokens.IssueSetupToken(passenger.ID)
+	if err != nil {
+		return RegisteredPassenger{}, err
+	}
+	return RegisteredPassenger{Passenger: passenger, SetupToken: setup}, nil
 }
 
 // Get returns the passenger with the given ID, or model.ErrPassengerNotFound.
 func (s *PassengerService) Get(ctx context.Context, id string) (model.Passenger, error) {
 	return s.store.GetByID(ctx, id)
-}
-
-// NormalizePhone converts an Indonesian phone number to the stored +62 form.
-// It accepts +62..., 62... and local 0... numbers, with spaces, dashes, dots or brackets.
-// It returns model.ErrInvalidInput for anything else.
-func NormalizePhone(raw string) (string, error) {
-	phone := phoneSeparators.Replace(strings.TrimSpace(raw))
-	switch {
-	case strings.HasPrefix(phone, indonesiaPrefix):
-	case strings.HasPrefix(phone, indonesiaPrefixPlain):
-		phone = "+" + phone
-	case strings.HasPrefix(phone, localTrunkPrefix):
-		phone = indonesiaPrefix + strings.TrimPrefix(phone, localTrunkPrefix)
-	}
-	if !normalizedPhone.MatchString(phone) {
-		return "", fmt.Errorf("%w: phone must be an Indonesian number such as +628123456789", model.ErrInvalidInput)
-	}
-	return phone, nil
 }

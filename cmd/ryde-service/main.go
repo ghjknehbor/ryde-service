@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ryde-service/internal/config"
 	"ryde-service/internal/database"
 	"ryde-service/internal/handler"
+	"ryde-service/internal/model"
 	"ryde-service/internal/repository"
 	"ryde-service/internal/security"
 	"ryde-service/internal/server"
@@ -58,14 +60,14 @@ func run() error {
 	}
 	defer pool.Close()
 
-	// Wiring: repository -> service -> handler.
-	passengerRepo := repository.NewPassengerRepository(pool)
-	passengerService := service.NewPassengerService(passengerRepo, security.NewArgon2idHasher())
-	passengerHandler := handler.NewPassengerHandler(passengerService)
+	handlers, err := wireHandlers(cfg, pool)
+	if err != nil {
+		return err
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.NewRouter(server.Handlers{Passenger: passengerHandler}),
+		Handler:           server.NewRouter(handlers),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -91,4 +93,47 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// wireHandlers builds repository -> service -> handler for every feature.
+// Passenger and driver each get their own AuthService, bound to their own table.
+func wireHandlers(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, error) {
+	hasher := security.NewArgon2idHasher()
+	tokens, err := security.NewTokenIssuer(cfg.JWTSecret, nil)
+	if err != nil {
+		return server.Handlers{}, err
+	}
+	fieldCipher, err := security.NewFieldCipher(cfg.DataEncryptionKey)
+	if err != nil {
+		return server.Handlers{}, err
+	}
+
+	newAuth := func(role model.Role) (*service.AuthService, error) {
+		return service.NewAuthService(role, service.AuthDeps{
+			Accounts:      repository.NewAccountRepository(pool, role),
+			RefreshTokens: repository.NewRefreshTokenRepository(pool, role),
+			Tokens:        tokens,
+			Hasher:        hasher,
+			TOTP:          security.NewTOTP(),
+			Cipher:        fieldCipher,
+		})
+	}
+	passengerAuth, err := newAuth(model.RolePassenger)
+	if err != nil {
+		return server.Handlers{}, err
+	}
+	driverAuth, err := newAuth(model.RoleDriver)
+	if err != nil {
+		return server.Handlers{}, err
+	}
+
+	passengerService := service.NewPassengerService(repository.NewPassengerRepository(pool), hasher, passengerAuth, nil)
+	driverService := service.NewDriverService(repository.NewDriverRepository(pool), hasher, fieldCipher, driverAuth, nil)
+
+	return server.Handlers{
+		Passenger:     handler.NewPassengerHandler(passengerService),
+		Driver:        handler.NewDriverHandler(driverService),
+		PassengerAuth: handler.NewAuthHandler(passengerAuth),
+		DriverAuth:    handler.NewAuthHandler(driverAuth),
+	}, nil
 }

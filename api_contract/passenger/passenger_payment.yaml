@@ -1,9 +1,14 @@
 openapi: 3.1.0
 info:
   title: Ryde – Passenger Payment API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Payment endpoint for the Passenger App (booking step "Payment").
+
+    Payment is possible only after a driver has accepted (booking status `driver_accepted`).
+    The passenger has 3 minutes from the driver's acceptance (`payment_due_by`) to pay; after
+    that the driver is released and the booking goes back to `draft`
+    (`matching.last_result: payment_timeout`).
 
     **Payment flow:**
     1. `POST /bookings/{booking_id}/payment` — create the payment at Xendit or Midtrans for the
@@ -11,12 +16,12 @@ info:
     2. The gateway confirms the payment to the server (payment webhook, System API).
     3. After the checkout closes, poll `GET /bookings/{booking_id}` (Passenger Booking API)
        every 2–3 s until `status` is:
-       - `assigned` – the reserved driver has been notified;
-       - `no_driver` – rare: the driver dropped out and no replacement was found;
-         a full refund is on its way.
+       - `assigned` – the accepted driver has been notified and is on the way;
+       - `no_driver` – rare: the payment arrived after the driver was released and nobody else
+         accepted; a full refund is on its way.
 
     The app never reports the payment as done; it only waits for the status change.
-    The checkout link expires together with the 3-minute driver reservation.
+    The checkout link expires at `payment_due_by`.
 
     Money is whole rupiah (IDR) as integers.
 
@@ -34,8 +39,8 @@ paths:
       summary: Create the payment and get the checkout link
       description: |
         Creates the payment at Xendit or Midtrans for the booking's fixed fare and returns the
-        hosted checkout link; the app opens it. The link expires together with the driver
-        reservation.
+        hosted checkout link; the app opens it. Allowed only in `driver_accepted`. The link expires
+        at `payment_due_by` (3 minutes after the driver accepted).
       security:
         - AccessToken: []
       parameters:
@@ -68,7 +73,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: |
-            `RESERVATION_EXPIRED` – more than 3 minutes passed; call `POST /bookings/{booking_id}/match` again.
+            `DRIVER_NOT_ACCEPTED` – no driver has accepted yet (booking is `draft` or `offering`).
+            `RESERVATION_EXPIRED` – more than 3 minutes since the driver accepted; the driver was
+            released and the booking is `draft` again – call `POST /bookings/{booking_id}/match` again.
             `ALREADY_PAID`.
           content:
             application/json:
@@ -124,7 +131,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: Same as the driver reservation's `reserved_until`.
+          description: Same as the booking's `payment_due_by`.
           example: "2026-11-30T16:05:00+07:00"
 
     # ── Error envelopes ──────────────────────────────────────────────────

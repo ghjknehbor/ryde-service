@@ -1,20 +1,37 @@
 openapi: 3.1.0
 info:
   title: Ryde – Driver Availability & Location API
-  version: 2.0.0
+  version: 3.0.0
   description: |
-    Online/offline switch and location stream for the Driver App (driver step "Go online", and
-    the position updates used while driving to the pickup and during the trip).
+    Online/offline switch, driver status and location stream for the Driver App.
 
     **Going online:**
-    1. `PUT /drivers/me/availability` with `online: true` — only online drivers can be reserved.
+    1. `PUT /drivers/me/availability` with `online: true` — driver status becomes `available`.
     2. `POST /drivers/me/location` every 5 s while online.
+    3. `GET /drivers/me/status` — current driver status; call it whenever the app opens to restore
+       the right screen (offer, waiting for payment, active booking).
+
+    **Driver status:**
+    ```
+    offline ──go online──▶ available ──offer sent──▶ offered ──accept──▶ awaiting_payment ──paid──▶ on_booking
+                              ▲                         │                        │                      │
+                              ├──── reject / no answer ─┘                        │                      │
+                              │     within 60 s, offer withdrawn                 │                      │
+                              ├──── not paid within 3 min, passenger cancelled ──┘                      │
+                              └──── trip completed, booking cancelled ──────────────────────────────────┘
+    ```
+    - `offline` – not receiving offers.
+    - `available` – online and idle; can be shown in nearby-drivers and receive an offer.
+    - `offered` – one pending offer, 60 s to answer. Gets no other offers.
+    - `awaiting_payment` – accepted; the passenger has 3 minutes to pay. Gets no other offers.
+    - `on_booking` – assigned booking, from driving to the pickup until the trip ends.
+      The booking's own status (`assigned`, `arrived`, `in_trip`) gives the detail.
+
+    Going offline is allowed only from `available`. A driver in `available` or `offered` with no
+    location update for 2 minutes is set `offline` automatically; a pending offer then expires.
 
     The location is used for matching, the passenger's tracking screen and the 100 m arrival
-    check. A driver with no location update for 2 minutes is set offline automatically.
-    A driver with an active booking can't go offline until it ends.
-
-    Navigation to the pickup opens Google Maps with the pickup coordinates (no endpoint).
+    check. Navigation to the pickup opens Google Maps with the pickup coordinates (no endpoint).
 
     All endpoints require the access token (Bearer, role `DRIVER`).
 
@@ -22,7 +39,7 @@ info:
 
 tags:
   - name: Driver Availability
-    description: Go online or offline and send the driver's position.
+    description: Go online or offline, driver status and the driver's position.
 
 paths:
   # ── Go Online / Offline ──────────────────────────────────────────────────
@@ -31,8 +48,8 @@ paths:
       tags: [Driver Availability]
       summary: Go online or offline
       description: |
-        Switches the driver online or offline. Only online drivers can be reserved. A driver with
-        an active booking can't go offline until it ends.
+        Switches the driver online (`available`) or `offline`. Only `available` drivers receive
+        offers. Going offline is allowed only from `available`.
       security:
         - AccessToken: []
       requestBody:
@@ -43,7 +60,7 @@ paths:
               $ref: "#/components/schemas/AvailabilityRequestDto"
       responses:
         "200":
-          description: New availability.
+          description: New availability and driver status.
           content:
             application/json:
               schema:
@@ -55,11 +72,34 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`ACTIVE_BOOKING` – can't go offline during a booking."
+          description: |
+            `PENDING_OFFER` – can't go offline with an unanswered offer; accept or reject it first.
+            `ACTIVE_BOOKING` – can't go offline in `awaiting_payment` or `on_booking`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Driver Status ────────────────────────────────────────────────────────
+  /api/v1/drivers/me/status:
+    get:
+      tags: [Driver Availability]
+      summary: Get the driver's current status
+      description: |
+        Returns the driver status with the pending offer or the current booking, if any. Call it
+        whenever the app opens, in case a push notification was missed.
+        - `offered` → open the offer screen (`GET /drivers/me/offers/current`).
+        - `awaiting_payment` → show "Waiting for the passenger to pay".
+        - `on_booking` → open the trip (`GET /drivers/me/current-booking`).
+      security:
+        - AccessToken: []
+      responses:
+        "200":
+          description: Current driver status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverStatusResponseDto"
 
   # ── Send Location ────────────────────────────────────────────────────────
   /api/v1/drivers/me/location:
@@ -147,10 +187,50 @@ components:
         online:
           type: boolean
           example: true
+        driver_status:
+          $ref: "#/components/schemas/DriverStatus"
         since:
           type: string
           format: date-time
           example: "2026-11-30T15:30:00+07:00"
+
+    DriverStatusResponseDto:
+      type: object
+      properties:
+        driver_status:
+          $ref: "#/components/schemas/DriverStatus"
+        since:
+          type: string
+          format: date-time
+          description: When the driver entered this status.
+          example: "2026-11-30T16:02:30+07:00"
+        offer_id:
+          type: [string, "null"]
+          format: uuid
+          description: Set in `offered` and `awaiting_payment`.
+          example: e5f60718-293a-4b4c-8d5e-6f708192a3b4
+        offer_expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: Set in `offered` – when the 60 s to answer run out.
+          example: "2026-11-30T16:03:30+07:00"
+        booking_id:
+          type: [string, "null"]
+          format: uuid
+          description: Set in `awaiting_payment` and `on_booking`.
+          example: null
+        payment_due_by:
+          type: [string, "null"]
+          format: date-time
+          description: Set in `awaiting_payment` – when the driver is released if the passenger hasn't paid.
+          example: null
+
+    # ── Shared objects ───────────────────────────────────────────────────
+    DriverStatus:
+      type: string
+      description: See the status diagram in the API description.
+      enum: [offline, available, offered, awaiting_payment, on_booking]
+      example: offered
 
     # ── Error envelopes ──────────────────────────────────────────────────
     ErrorResponse:
@@ -163,7 +243,7 @@ components:
             code:
               type: string
               description: Machine-readable error code (see each response).
-              example: DRIVER_OFFLINE
+              example: PENDING_OFFER
             message:
               type: string
               description: Human-readable message for the app to show.

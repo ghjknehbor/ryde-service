@@ -1,0 +1,172 @@
+package handler
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"github.com/go-playground/validator/v10"
+
+	"ryde-service/internal/dto"
+	"ryde-service/internal/model"
+)
+
+// Error codes of the API contracts.
+const (
+	codeValidationError    = "VALIDATION_ERROR"
+	codeWeakPassword       = "WEAK_PASSWORD"
+	codeEmailTaken         = "EMAIL_TAKEN"
+	codePhoneTaken         = "PHONE_TAKEN"
+	codePlateTaken         = "PLATE_TAKEN"
+	codeNotFound           = "NOT_FOUND"
+	codeInvalidCredentials = "INVALID_CREDENTIALS"
+	codeTOTPSetupRequired  = "TOTP_SETUP_REQUIRED"
+	codeAccountLocked      = "ACCOUNT_LOCKED"
+	codeInvalidCode        = "INVALID_CODE"
+	codeMFATokenExpired    = "MFA_TOKEN_EXPIRED"
+	codeInvalidSetupToken  = "INVALID_SETUP_TOKEN"
+	codeTOTPAlreadyEnabled = "TOTP_ALREADY_ENABLED"
+	codeTooManyAttempts    = "TOO_MANY_ATTEMPTS"
+	codeTokenRevoked       = "TOKEN_REVOKED"
+	codeUnauthorized       = "UNAUTHORIZED"
+	codeInternalError      = "INTERNAL_ERROR"
+
+	msgInternalError = "internal server error"
+	msgMalformedBody = "request body is not valid JSON or a field has the wrong type"
+
+	jsonTag          = "json"
+	jsonTagSkip      = "-"
+	wibZoneName      = "WIB"
+	wibOffsetFromUTC = 7 * time.Hour
+)
+
+// wib is Western Indonesia Time (+07:00); the contracts give times with this offset.
+var wib = time.FixedZone(wibZoneName, int(wibOffsetFromUTC/time.Second))
+
+// init makes Gin's validator report fields by their JSON names (vehicle.plate_number), so binding
+// errors speak the contract's language instead of exposing Go struct and field names.
+func init() {
+	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
+		v.RegisterTagNameFunc(jsonFieldName)
+	}
+}
+
+func jsonFieldName(field reflect.StructField) string {
+	name, _, _ := strings.Cut(field.Tag.Get(jsonTag), ",")
+	if name == jsonTagSkip {
+		return ""
+	}
+	return name
+}
+
+// errorSpec is the HTTP status and contract code of a domain error.
+type errorSpec struct {
+	sentinel error
+	status   int
+	code     string
+}
+
+// errorSpecs maps domain errors to responses, like @ControllerAdvice. Order does not matter:
+// every domain error matches at most one sentinel.
+var errorSpecs = []errorSpec{
+	{model.ErrInvalidInput, http.StatusBadRequest, codeValidationError},
+	{model.ErrWeakPassword, http.StatusBadRequest, codeWeakPassword},
+	{model.ErrEmailTaken, http.StatusConflict, codeEmailTaken},
+	{model.ErrPhoneTaken, http.StatusConflict, codePhoneTaken},
+	{model.ErrPlateTaken, http.StatusConflict, codePlateTaken},
+	{model.ErrPassengerNotFound, http.StatusNotFound, codeNotFound},
+	{model.ErrInvalidCredentials, http.StatusUnauthorized, codeInvalidCredentials},
+	{model.ErrTOTPSetupRequired, http.StatusForbidden, codeTOTPSetupRequired},
+	{model.ErrAccountLocked, http.StatusLocked, codeAccountLocked},
+	{model.ErrInvalidCode, http.StatusBadRequest, codeInvalidCode},
+	{model.ErrMFATokenExpired, http.StatusUnauthorized, codeMFATokenExpired},
+	{model.ErrInvalidSetupToken, http.StatusUnauthorized, codeInvalidSetupToken},
+	{model.ErrTOTPAlreadyEnabled, http.StatusConflict, codeTOTPAlreadyEnabled},
+	{model.ErrTooManyAttempts, http.StatusTooManyRequests, codeTooManyAttempts},
+	{model.ErrTokenRevoked, http.StatusUnauthorized, codeTokenRevoked},
+	{model.ErrUnauthorized, http.StatusUnauthorized, codeUnauthorized},
+}
+
+// writeError writes err in the contract error envelope with its default status.
+// Unknown errors are logged and hidden behind a generic 500 so internals never leak to clients.
+func writeError(c *gin.Context, err error) {
+	writeErrorWithStatus(c, err, 0)
+}
+
+// writeErrorWithStatus is writeError with the status replaced when status is not 0.
+// Used where a contract gives the same code a different status (INVALID_CODE is 400 during setup
+// but 401 at login).
+func writeErrorWithStatus(c *gin.Context, err error, status int) {
+	for _, spec := range errorSpecs {
+		if !errors.Is(err, spec.sentinel) {
+			continue
+		}
+		if status == 0 {
+			status = spec.status
+		}
+		body := dto.ErrorBody{Code: spec.code, Message: err.Error()}
+		addErrorDetails(&body, err)
+		c.AbortWithStatusJSON(status, dto.ErrorResponse{Error: body})
+		return
+	}
+	slog.ErrorContext(c.Request.Context(), "request failed", "path", c.FullPath(), "error", err)
+	c.AbortWithStatusJSON(http.StatusInternalServerError,
+		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeInternalError, Message: msgInternalError}})
+}
+
+// addErrorDetails copies the extra fields some errors carry into the envelope.
+func addErrorDetails(body *dto.ErrorBody, err error) {
+	var setupRequired *model.SetupRequiredError
+	if errors.As(err, &setupRequired) {
+		body.SetupToken = setupRequired.SetupToken
+	}
+	var locked *model.AccountLockedError
+	if errors.As(err, &locked) {
+		body.LockedUntil = locked.Until.In(wib).Format(time.RFC3339)
+	}
+}
+
+// writeBindingError answers a request body that failed JSON parsing or the binding tags.
+// The message names the JSON fields and rules that failed, never Go types or parser internals.
+func writeBindingError(c *gin.Context, err error) {
+	c.AbortWithStatusJSON(http.StatusBadRequest,
+		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: bindingErrorMessage(err)}})
+}
+
+func bindingErrorMessage(err error) string {
+	var fieldErrs validator.ValidationErrors
+	if !errors.As(err, &fieldErrs) {
+		return msgMalformedBody
+	}
+	problems := make([]string, 0, len(fieldErrs))
+	for _, fe := range fieldErrs {
+		path := jsonPath(fe.Namespace())
+		rule := fe.Tag()
+		if fe.Param() != "" {
+			rule += "=" + fe.Param()
+		}
+		problems = append(problems, fmt.Sprintf("%s fails %s", path, rule))
+	}
+	return "invalid fields: " + strings.Join(problems, "; ")
+}
+
+// jsonPath turns a validator namespace such as "RegisterDriverRequest.AccountRequest.email" or
+// "RegisterDriverRequest.vehicle.type" into the JSON path "email" or "vehicle.type". JSON names are
+// lower case, so capitalized segments are Go struct names (the request type, embedded structs).
+func jsonPath(namespace string) string {
+	segments := strings.Split(namespace, ".")
+	kept := segments[:0]
+	for _, segment := range segments {
+		if segment != "" && !unicode.IsUpper(rune(segment[0])) {
+			kept = append(kept, segment)
+		}
+	}
+	return strings.Join(kept, ".")
+}

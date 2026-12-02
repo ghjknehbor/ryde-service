@@ -1,0 +1,75 @@
+package config_test
+
+import (
+	"encoding/base64"
+	"errors"
+	"strings"
+	"testing"
+
+	"ryde-service/internal/config"
+)
+
+const testDatabaseURL = "postgres://localhost/ryde"
+
+var (
+	validSecret = strings.Repeat("s", 32)
+	validKey    = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+)
+
+func setEnv(t *testing.T, databaseURL, secret, key string) {
+	t.Helper()
+	t.Setenv("DATABASE_URL", databaseURL)
+	t.Setenv("JWT_SECRET", secret)
+	t.Setenv("DATA_ENCRYPTION_KEY", key)
+	t.Setenv("PORT", "")
+	t.Setenv("GIN_MODE", "")
+}
+
+func TestLoad_Valid(t *testing.T) {
+	setEnv(t, testDatabaseURL, validSecret, validKey)
+
+	cfg, err := config.Load()
+
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if string(cfg.JWTSecret) != validSecret || len(cfg.DataEncryptionKey) != 32 {
+		t.Errorf("Load() = %+v, want the secret and the decoded 32-byte key", cfg)
+	}
+	if cfg.Port != "8080" || cfg.GinMode != "debug" {
+		t.Errorf("Port, GinMode = %q, %q; want the defaults 8080, debug", cfg.Port, cfg.GinMode)
+	}
+}
+
+func TestLoad_Errors(t *testing.T) {
+	tests := []struct {
+		name        string
+		databaseURL string
+		secret      string
+		key         string
+		wantErr     error
+	}{
+		{name: "missing database url", secret: validSecret, key: validKey, wantErr: config.ErrMissingDatabaseURL},
+		{name: "missing jwt secret", databaseURL: testDatabaseURL, key: validKey, wantErr: config.ErrWeakJWTSecret},
+		{name: "jwt secret 31 characters", databaseURL: testDatabaseURL, secret: validSecret[:31], key: validKey,
+			wantErr: config.ErrWeakJWTSecret},
+		{name: "missing encryption key", databaseURL: testDatabaseURL, secret: validSecret, wantErr: config.ErrBadEncryptionKey},
+		{name: "encryption key not base64", databaseURL: testDatabaseURL, secret: validSecret, key: "not base64!",
+			wantErr: config.ErrBadEncryptionKey},
+		{name: "encryption key 16 bytes", databaseURL: testDatabaseURL, secret: validSecret,
+			key: base64.StdEncoding.EncodeToString(make([]byte, 16)), wantErr: config.ErrBadEncryptionKey},
+		{name: "encryption key 33 bytes", databaseURL: testDatabaseURL, secret: validSecret,
+			key: base64.StdEncoding.EncodeToString(make([]byte, 33)), wantErr: config.ErrBadEncryptionKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnv(t, tt.databaseURL, tt.secret, tt.key)
+
+			_, err := config.Load()
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Load() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

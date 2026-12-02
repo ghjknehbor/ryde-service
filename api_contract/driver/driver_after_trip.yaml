@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ryde – Driver After Trip API
-  version: 2.0.0
+  version: 3.0.0
   description: |
     Rating and booking history with payouts for the Driver App (driver steps "Rate the passenger",
     "Booking history and payouts").
@@ -105,7 +105,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
+            enum: [draft, offering, driver_accepted, assigned, arrived, in_trip, completed, no_driver, expired, cancelled]
           description: Optional status filter.
       responses:
         "200":
@@ -190,7 +190,7 @@ components:
           example: "2026-11-30T16:02:00+07:00"
         status:
           type: string
-          enum: [draft, no_driver, expired, paid, assigned, arrived, in_trip, completed, cancelled]
+          enum: [draft, offering, driver_accepted, assigned, arrived, in_trip, completed, no_driver, expired, cancelled]
           example: completed
         pickup_label:
           type: string
