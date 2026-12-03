@@ -13,6 +13,9 @@ import (
 	"ryde-service/internal/security"
 )
 
+// DotEnvFile is the local settings file read at startup, relative to the working directory.
+const DotEnvFile = ".env"
+
 const (
 	envPort              = "PORT"
 	envDatabaseURL       = "DATABASE_URL"
@@ -22,6 +25,7 @@ const (
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
+	releaseGinMode = "release" // gin.ReleaseMode; production must set GIN_MODE to this
 )
 
 // Configuration errors, returned by Load so the service fails fast at startup.

@@ -1,0 +1,7 @@
+# Keep secrets and local build output out of any future Docker build context.
+.env
+.env.*
+!.env.example
+.git
+*.exe
+cover.out

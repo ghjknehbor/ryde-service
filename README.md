@@ -109,17 +109,17 @@ test/                      tests, one folder per internal package (external <pkg
 
 ### Coming from Spring Boot
 
-| Spring Boot                  | Here                                                          |
-| ---------------------------- | ------------------------------------------------------------- |
-| `@RestController`            | `handler/passenger.go`: bind → call service → write JSON      |
-| `@Service`                   | `service/passenger.go`: business rules, no Gin, no SQL        |
-| `@Repository` / JPA          | `repository/passenger.go`: plain SQL with pgx                 |
-| `@Entity`                    | `model/passenger.go`: plain struct, no annotations            |
-| DTO + `@Valid`               | `dto/passenger.go` with `binding:"..."` tags                  |
-| `@ControllerAdvice`          | `writeError` in the handler maps `model.Err*` to status codes |
-| `@Autowired`, component scan | Constructors called by hand in `main.go`                      |
-| `application.yml`            | `config.Load()` from env vars                                 |
-| Mockito                      | Small hand-written fakes that satisfy an interface            |
+| Spring Boot                  | Here                                                              |
+| ---------------------------- | ----------------------------------------------------------------- |
+| `@RestController`            | `handler/passenger.go`: bind → call service → write JSON          |
+| `@Service`                   | `service/passenger.go`: business rules, no Gin, no SQL            |
+| `@Repository` / JPA          | `repository/passenger.go`: plain SQL with pgx                     |
+| `@Entity`                    | `model/passenger.go`: plain struct, no annotations                |
+| DTO + `@Valid`               | `dto/passenger.go` with `binding:"..."` tags                      |
+| `@ControllerAdvice`          | `writeError` in the handler maps `model.Err*` to status codes     |
+| `@Autowired`, component scan | Constructors called by hand in `main.go`                          |
+| `application.yml`            | `config.Load()` from env vars, `.env` loaded first for local runs |
+| Mockito                      | Small hand-written fakes that satisfy an interface                |
 
 Go idioms used:
 
