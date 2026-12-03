@@ -8,28 +8,11 @@ Requires Go 1.27+ and Docker.
 
 ```powershell
 docker compose up -d                 # PostgreSQL on :5432, applies ./migrations on first start
-go run ./cmd/ryde-service            # http://localhost:8080, reads .env from the working directory
+$env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/ryde?sslmode=disable"
+$env:JWT_SECRET = "dev-only-jwt-secret-change-me-0123456789"          # 32+ characters
+$env:DATA_ENCRYPTION_KEY = "ZGV2LW9ubHkta2V5LWNoYW5nZS1tZS0wMTIzNDU2Nzg="  # base64 of 32 bytes, dev only
+go run ./cmd/ryde-service            # http://localhost:8080
 ```
-
-Settings come from environment variables. For local runs the service first loads `.env` from the
-working directory (the repo root for `go run`) with `godotenv`, the Go counterpart of `application.yml`:
-
-- Create it once from `.env.example` and fill in the two secrets. It is git-ignored; never commit it.
-  This writes random secrets without printing them:
-  ```powershell
-  $r = [Security.Cryptography.RandomNumberGenerator]::Create()
-  $j = New-Object byte[] 48; $r.GetBytes($j); $k = New-Object byte[] 32; $r.GetBytes($k)
-  (Get-Content .env.example) -replace '^JWT_SECRET=$', "JWT_SECRET=$([Convert]::ToBase64String($j))" `
-    -replace '^DATA_ENCRYPTION_KEY=$', "DATA_ENCRYPTION_KEY=$([Convert]::ToBase64String($k))" | Set-Content .env
-  ```
-- A variable already set in the environment always wins over the file, even when it is set to an
-  empty string (and an empty required value then fails at startup).
-- No file is fine: deployments set real variables. The log line `loaded settings file` shows when one was read.
-- **Production must set `GIN_MODE=release`** as a real variable. Then `.env` is never read, so a stray file next
-  to the binary cannot supply secrets; if one is there, the log warns `settings file ignored in release mode`.
-- Values that contain `$` must be single-quoted in `.env`, or godotenv expands `$NAME` inside them.
-- A syntax error in `.env` stops startup with the file path only; the parser's message is dropped
-  because it can quote values.
 
 | Env var               | Default | Notes                                                                                                                               |
 | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |

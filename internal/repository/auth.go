@@ -100,7 +100,7 @@ func (r *AccountRepository) ReserveLoginAttempt(ctx context.Context, id string, 
 			failed_login_count = CASE WHEN failed_login_count + 1 >= $2 THEN 0 ELSE failed_login_count + 1 END,
 			updated_at = now()
 		WHERE id = $1 AND (locked_until IS NULL OR locked_until <= $4)
-		RETURNING locked_until IS NOT DISTINCT FROM $3` // not "=": locked_until is NULL below the limit, and NULL = x is NULL
+		RETURNING (locked_until = $3)`
 
 	err = r.pool.QueryRow(ctx, query, id, maxAttempts, lockUntil, now).Scan(&locksAccount)
 	if errors.Is(err, pgx.ErrNoRows) {
