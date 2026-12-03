@@ -48,6 +48,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if err := loadSettingsFile(); err != nil {
+		return err
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -93,6 +97,25 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// loadSettingsFile loads .env for local runs. In release mode the file is never read; if one is
+// present there, a warning says so. Logs show the path only, never values.
+func loadSettingsFile() error {
+	if !config.DotEnvAllowed() {
+		if _, err := os.Stat(config.DotEnvFile); err == nil {
+			slog.Warn("settings file ignored in release mode", "path", config.DotEnvFile)
+		}
+		return nil
+	}
+	loaded, err := config.LoadDotEnv(config.DotEnvFile)
+	if err != nil {
+		return err
+	}
+	if loaded {
+		slog.Info("loaded settings file; variables already set were kept", "path", config.DotEnvFile)
+	}
+	return nil
 }
 
 // wireHandlers builds repository -> service -> handler for every feature.
