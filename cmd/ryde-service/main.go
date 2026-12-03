@@ -99,6 +99,25 @@ func run() error {
 	return srv.Shutdown(shutdownCtx)
 }
 
+// loadSettingsFile loads .env for local runs. In release mode the file is never read; if one is
+// present there, a warning says so. Logs show the path only, never values.
+func loadSettingsFile() error {
+	if !config.DotEnvAllowed() {
+		if _, err := os.Stat(config.DotEnvFile); err == nil {
+			slog.Warn("settings file ignored in release mode", "path", config.DotEnvFile)
+		}
+		return nil
+	}
+	loaded, err := config.LoadDotEnv(config.DotEnvFile)
+	if err != nil {
+		return err
+	}
+	if loaded {
+		slog.Info("loaded settings file; variables already set were kept", "path", config.DotEnvFile)
+	}
+	return nil
+}
+
 // wireHandlers builds repository -> service -> handler for every feature.
 // Passenger and driver each get their own AuthService, bound to their own table.
 func wireHandlers(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, error) {
