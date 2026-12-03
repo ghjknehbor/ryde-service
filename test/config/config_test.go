@@ -9,7 +9,10 @@ import (
 	"ryde-service/internal/config"
 )
 
-const testDatabaseURL = "postgres://localhost/ryde"
+const (
+	testDatabaseURL = "postgres://localhost/ryde"
+	testMapsAPIKey  = "maps-key"
+)
 
 var (
 	validSecret = strings.Repeat("s", 32)
@@ -21,6 +24,7 @@ func setEnv(t *testing.T, databaseURL, secret, key string) {
 	t.Setenv("DATABASE_URL", databaseURL)
 	t.Setenv("JWT_SECRET", secret)
 	t.Setenv("DATA_ENCRYPTION_KEY", key)
+	t.Setenv("GOOGLE_MAPS_API_KEY", testMapsAPIKey)
 	t.Setenv("PORT", "")
 	t.Setenv("GIN_MODE", "")
 }
@@ -36,8 +40,22 @@ func TestLoad_Valid(t *testing.T) {
 	if string(cfg.JWTSecret) != validSecret || len(cfg.DataEncryptionKey) != 32 {
 		t.Errorf("Load() = %+v, want the secret and the decoded 32-byte key", cfg)
 	}
+	if cfg.GoogleMapsAPIKey != testMapsAPIKey {
+		t.Errorf("GoogleMapsAPIKey = %q, want %q", cfg.GoogleMapsAPIKey, testMapsAPIKey)
+	}
 	if cfg.Port != "8080" || cfg.GinMode != "debug" {
 		t.Errorf("Port, GinMode = %q, %q; want the defaults 8080, debug", cfg.Port, cfg.GinMode)
+	}
+}
+
+func TestLoad_MissingMapsAPIKey(t *testing.T) {
+	setEnv(t, testDatabaseURL, validSecret, validKey)
+	t.Setenv("GOOGLE_MAPS_API_KEY", "")
+
+	_, err := config.Load()
+
+	if !errors.Is(err, config.ErrMissingMapsAPIKey) {
+		t.Errorf("Load() error = %v, want ErrMissingMapsAPIKey", err)
 	}
 }
 

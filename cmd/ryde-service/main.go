@@ -20,6 +20,7 @@ import (
 	"ryde-service/internal/config"
 	"ryde-service/internal/database"
 	"ryde-service/internal/handler"
+	"ryde-service/internal/maps"
 	"ryde-service/internal/model"
 	"ryde-service/internal/repository"
 	"ryde-service/internal/security"
@@ -64,10 +65,22 @@ func run() error {
 	}
 	defer pool.Close()
 
-	handlers, err := wireHandlers(cfg, pool)
+	handlers, offerWorker, err := wire(cfg, pool)
 	if err != nil {
 		return err
 	}
+
+	// The offer worker stops with ctx; run waits for it so no sweep is cut off mid-transaction
+	// before pool.Close.
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		offerWorker.Run(ctx)
+	}()
+	defer func() {
+		stop()
+		<-workerDone
+	}()
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -118,17 +131,17 @@ func loadSettingsFile() error {
 	return nil
 }
 
-// wireHandlers builds repository -> service -> handler for every feature.
+// wire builds repository -> service -> handler for every feature, plus the offer expiry worker.
 // Passenger and driver each get their own AuthService, bound to their own table.
-func wireHandlers(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, error) {
+func wire(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, *service.OfferExpiryWorker, error) {
 	hasher := security.NewArgon2idHasher()
 	tokens, err := security.NewTokenIssuer(cfg.JWTSecret, nil)
 	if err != nil {
-		return server.Handlers{}, err
+		return server.Handlers{}, nil, err
 	}
 	fieldCipher, err := security.NewFieldCipher(cfg.DataEncryptionKey)
 	if err != nil {
-		return server.Handlers{}, err
+		return server.Handlers{}, nil, err
 	}
 
 	newAuth := func(role model.Role) (*service.AuthService, error) {
@@ -143,20 +156,23 @@ func wireHandlers(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, error
 	}
 	passengerAuth, err := newAuth(model.RolePassenger)
 	if err != nil {
-		return server.Handlers{}, err
+		return server.Handlers{}, nil, err
 	}
 	driverAuth, err := newAuth(model.RoleDriver)
 	if err != nil {
-		return server.Handlers{}, err
+		return server.Handlers{}, nil, err
 	}
 
 	passengerService := service.NewPassengerService(repository.NewPassengerRepository(pool), hasher, passengerAuth, nil)
 	driverService := service.NewDriverService(repository.NewDriverRepository(pool), hasher, fieldCipher, driverAuth, nil)
+	bookingRepo := repository.NewBookingRepository(pool)
+	bookingService := service.NewBookingService(bookingRepo, maps.NewRoutesClient(cfg.GoogleMapsAPIKey, "", nil), nil)
 
 	return server.Handlers{
 		Passenger:     handler.NewPassengerHandler(passengerService),
 		Driver:        handler.NewDriverHandler(driverService),
+		Booking:       handler.NewBookingHandler(bookingService, passengerAuth),
 		PassengerAuth: handler.NewAuthHandler(passengerAuth),
 		DriverAuth:    handler.NewAuthHandler(driverAuth),
-	}, nil
+	}, service.NewOfferExpiryWorker(bookingRepo, nil), nil
 }

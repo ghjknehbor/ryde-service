@@ -19,6 +19,7 @@ func TestNewRouter_RejectsOversizedBody(t *testing.T) {
 	router := server.NewRouter(server.Handlers{
 		Passenger:     handler.NewPassengerHandler(nil),
 		Driver:        handler.NewDriverHandler(nil),
+		Booking:       handler.NewBookingHandler(nil, nil),
 		PassengerAuth: handler.NewAuthHandler(nil),
 		DriverAuth:    handler.NewAuthHandler(nil),
 	})

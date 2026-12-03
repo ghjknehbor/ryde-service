@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -36,6 +37,14 @@ const (
 	codeTooManyAttempts    = "TOO_MANY_ATTEMPTS"
 	codeTokenRevoked       = "TOKEN_REVOKED"
 	codeUnauthorized       = "UNAUTHORIZED"
+	codeBookingNotFound    = "BOOKING_NOT_FOUND"
+	codeInvalidStatus      = "INVALID_STATUS"
+	codeDriverUnavailable  = "DRIVER_UNAVAILABLE"
+	codeNoDriverAvailable  = "NO_DRIVER_AVAILABLE"
+	codeTooManyPassengers  = "TOO_MANY_PASSENGERS"
+	codeNoRoute            = "NO_ROUTE"
+	codeMapsUnavailable    = "MAPS_UNAVAILABLE"
+	codeActiveBooking      = "ACTIVE_BOOKING_EXISTS"
 	codeInternalError      = "INTERNAL_ERROR"
 
 	msgInternalError = "internal server error"
@@ -49,6 +58,23 @@ const (
 
 // wib is Western Indonesia Time (+07:00); the contracts give times with this offset.
 var wib = time.FixedZone(wibZoneName, int(wibOffsetFromUTC/time.Second))
+
+// formatTime writes a time in WIB (+07:00), as the contracts do; nil gives "".
+func formatTime(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.In(wib).Format(time.RFC3339)
+}
+
+// optionalTime is formatTime for nullable JSON fields.
+func optionalTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := formatTime(t)
+	return &s
+}
 
 // init makes Gin's validator report fields by their JSON names (vehicle.plate_number), so binding
 // errors speak the contract's language instead of exposing Go struct and field names.
@@ -73,6 +99,10 @@ type errorSpec struct {
 	code     string
 }
 
+// upstreamErrors wrap failures of other systems (network errors, upstream status codes). The
+// client gets only the sentinel's message; the full error goes to the log for operations.
+var upstreamErrors = []error{model.ErrMapsUnavailable}
+
 // errorSpecs maps domain errors to responses, like @ControllerAdvice. Order does not matter:
 // every domain error matches at most one sentinel.
 var errorSpecs = []errorSpec{
@@ -92,6 +122,14 @@ var errorSpecs = []errorSpec{
 	{model.ErrTooManyAttempts, http.StatusTooManyRequests, codeTooManyAttempts},
 	{model.ErrTokenRevoked, http.StatusUnauthorized, codeTokenRevoked},
 	{model.ErrUnauthorized, http.StatusUnauthorized, codeUnauthorized},
+	{model.ErrBookingNotFound, http.StatusNotFound, codeBookingNotFound},
+	{model.ErrInvalidStatus, http.StatusConflict, codeInvalidStatus},
+	{model.ErrDriverUnavailable, http.StatusConflict, codeDriverUnavailable},
+	{model.ErrNoDriverAvailable, http.StatusConflict, codeNoDriverAvailable},
+	{model.ErrTooManyPassengers, http.StatusBadRequest, codeTooManyPassengers},
+	{model.ErrNoRoute, http.StatusUnprocessableEntity, codeNoRoute},
+	{model.ErrMapsUnavailable, http.StatusServiceUnavailable, codeMapsUnavailable},
+	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
 }
 
 // writeError writes err in the contract error envelope with its default status.
@@ -111,7 +149,12 @@ func writeErrorWithStatus(c *gin.Context, err error, status int) {
 		if status == 0 {
 			status = spec.status
 		}
-		body := dto.ErrorBody{Code: spec.code, Message: err.Error()}
+		message := err.Error()
+		if slices.Contains(upstreamErrors, spec.sentinel) {
+			message = spec.sentinel.Error()
+			slog.WarnContext(c.Request.Context(), "request failed upstream", "path", c.FullPath(), "error", err)
+		}
+		body := dto.ErrorBody{Code: spec.code, Message: message}
 		addErrorDetails(&body, err)
 		c.AbortWithStatusJSON(status, dto.ErrorResponse{Error: body})
 		return
@@ -129,7 +172,7 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 	}
 	var locked *model.AccountLockedError
 	if errors.As(err, &locked) {
-		body.LockedUntil = locked.Until.In(wib).Format(time.RFC3339)
+		body.LockedUntil = formatTime(&locked.Until)
 	}
 }
 

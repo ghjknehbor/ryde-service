@@ -18,12 +18,13 @@ const (
 )
 
 // Handlers groups every HTTP handler the router mounts.
-// Add a field here for each new feature (BookingHandler, ...).
+// Add a field here for each new feature.
 type Handlers struct {
 	Passenger     *handler.PassengerHandler
 	Driver        *handler.DriverHandler
-	PassengerAuth *handler.AuthHandler // bound to the PASSENGER role
-	DriverAuth    *handler.AuthHandler // bound to the DRIVER role
+	Booking       *handler.BookingHandler // passenger bookings, behind the passenger access token
+	PassengerAuth *handler.AuthHandler    // bound to the PASSENGER role
+	DriverAuth    *handler.AuthHandler    // bound to the DRIVER role
 }
 
 // NewRouter returns a Gin engine with logging, panic recovery, /health and the /api/v1 routes.
@@ -38,6 +39,7 @@ func NewRouter(h Handlers) *gin.Engine {
 	api := router.Group(apiV1Prefix)
 	h.Passenger.RegisterRoutes(api)
 	h.Driver.RegisterRoutes(api)
+	h.Booking.RegisterRoutes(api)
 	h.PassengerAuth.RegisterRoutes(api.Group(handler.PassengerAuthPrefix))
 	h.DriverAuth.RegisterRoutes(api.Group(handler.DriverAuthPrefix))
 

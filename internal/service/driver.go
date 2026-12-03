@@ -105,7 +105,7 @@ func (s *DriverService) Register(ctx context.Context, in RegisterDriverInput) (R
 		FullName:         account.FullName,
 		PasswordHash:     hash,
 		LicenceNumberEnc: licenceEnc,
-		PayoutAccountRef: nil, // PLACEHOLDER: payment gateway not integrated; see docs/gaps.md G-2.
+		PayoutAccountRef: nil, // PLACEHOLDER: payment gateway not integrated; see README "Known gaps" G-2.
 		ConsentVersion:   account.ConsentVersion,
 		ConsentAt:        now,
 	}, vehicle)
@@ -140,10 +140,7 @@ func validateVehicle(in VehicleInput, currentYear int) (model.Vehicle, error) {
 		return model.Vehicle{}, fmt.Errorf("%w: vehicle year must be between %d and %d", model.ErrInvalidInput, minVehicleYear, currentYear+futureModelYearGap)
 	}
 
-	maxSeats, ok := map[model.VehicleType]int{
-		model.VehicleTypeCar:       model.MaxCarSeats,
-		model.VehicleTypeMotorbike: model.MaxMotorbikeSeats,
-	}[v.Type]
+	maxSeats, ok := model.MaxSeats(v.Type)
 	if !ok {
 		return model.Vehicle{}, fmt.Errorf("%w: vehicle type must be car or motorbike", model.ErrInvalidInput)
 	}
