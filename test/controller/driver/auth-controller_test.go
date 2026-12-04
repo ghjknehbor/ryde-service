@@ -1,4 +1,4 @@
-package handler_test
+package driver_test
 
 import (
 	"context"
@@ -8,26 +8,29 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ryde-service/internal/handler"
+	"ryde-service/internal/controller/auth"
+	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/model"
 	"ryde-service/internal/service"
+	ct "ryde-service/test/controller/controllertest"
 )
 
 const (
-	driverRegisterPath = apiPrefix + "/driver/auth/register"
+	driverRegisterPath = ct.APIPrefix + "/driver/auth/register"
+	driverLoginPath    = ct.APIPrefix + "/driver/auth/login"
 	validDriverBody    = `{"email":"andi@example.com","phone":"+6281298765432","full_name":"Andi Pratama",` +
 		`"password":"Dr1ver-pass!","consent_version":"2026-11","licence_number":"1234-5678-901234",` +
 		`"vehicle":{"type":"car","make":"Toyota","model":"Avanza","colour":"Silver","year":2021,"plate_number":"B 1234 XYZ","seats":6},` +
 		`"payout_account":{"bank_code":"BCA","account_number":"1234567890","account_holder_name":"Andi Pratama"}}`
 )
 
-// fakeDriverUseCase records the input it got and returns a canned result or error.
-type fakeDriverUseCase struct {
+// fakeRegistration records the input it got and returns a canned result or error.
+type fakeRegistration struct {
 	err error
 	got *service.RegisterDriverInput
 }
 
-func (f fakeDriverUseCase) Register(_ context.Context, in service.RegisterDriverInput) (service.RegisteredDriver, error) {
+func (f fakeRegistration) Register(_ context.Context, in service.RegisterDriverInput) (service.RegisteredDriver, error) {
 	if f.got != nil {
 		*f.got = in
 	}
@@ -41,10 +44,9 @@ func (f fakeDriverUseCase) Register(_ context.Context, in service.RegisterDriver
 	}, nil
 }
 
-func newDriverRouter(uc handler.DriverUseCase) *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	handler.NewDriverHandler(uc).RegisterRoutes(router.Group(apiPrefix))
+func newAuthRouter(registration driver.RegistrationUseCase, authUseCase auth.UseCase) *gin.Engine {
+	router := ct.NewRouter()
+	driver.NewAuthController(registration, authUseCase).RegisterRoutes(router.Group(ct.APIPrefix))
 	return router
 }
 
@@ -73,23 +75,31 @@ func TestRegisterDriver(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router := newDriverRouter(fakeDriverUseCase{err: tt.useCaseErr})
+			router := newAuthRouter(fakeRegistration{err: tt.useCaseErr}, nil)
 
-			rec := doRequest(router, http.MethodPost, driverRegisterPath, tt.body)
+			rec := ct.DoRequest(router, http.MethodPost, driverRegisterPath, tt.body)
 
-			assertResponse(t, rec, tt.wantStatus, tt.wantBody)
+			ct.AssertResponse(t, rec, tt.wantStatus, tt.wantBody)
 		})
 	}
 }
 
 func TestRegisterDriver_MapsNestedFields(t *testing.T) {
 	var got service.RegisterDriverInput
-	router := newDriverRouter(fakeDriverUseCase{got: &got})
+	router := newAuthRouter(fakeRegistration{got: &got}, nil)
 
-	doRequest(router, http.MethodPost, driverRegisterPath, validDriverBody)
+	ct.DoRequest(router, http.MethodPost, driverRegisterPath, validDriverBody)
 
 	if got.Vehicle.PlateNumber != "B 1234 XYZ" || got.Vehicle.Seats != 6 || got.PayoutAccount.BankCode != "BCA" ||
 		got.LicenceNumber != "1234-5678-901234" || got.Email != "andi@example.com" {
 		t.Errorf("service input = %+v, want the request fields", got)
 	}
+}
+
+func TestDriverAuth_MountsSharedEndpointsUnderDriverPrefix(t *testing.T) {
+	router := newAuthRouter(fakeRegistration{}, ct.LoginOnlyAuth{})
+
+	rec := ct.DoRequest(router, http.MethodPost, driverLoginPath, `{"identifier":"andi@example.com","password":"x"}`)
+
+	ct.AssertResponse(t, rec, http.StatusOK, ct.LoginResponse)
 }

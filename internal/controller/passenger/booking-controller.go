@@ -1,4 +1,4 @@
-package handler
+package passenger
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ryde-service/internal/dto"
+	"ryde-service/internal/httperror"
+	"ryde-service/internal/middleware"
 	"ryde-service/internal/model"
 	"ryde-service/internal/service"
 )
@@ -18,40 +20,40 @@ const (
 	bookingIDKey      = "booking_id"
 )
 
-// BookingUseCase is what BookingHandler needs from the service layer.
+// BookingUseCase is what BookingController needs from the service layer.
 type BookingUseCase interface {
 	CreateDraft(ctx context.Context, passengerID string, in service.CreateBookingInput) (service.DraftBooking, error)
 	NearbyDrivers(ctx context.Context, passengerID, bookingID string) (service.NearbyDrivers, error)
 	Match(ctx context.Context, passengerID, bookingID string, in service.MatchInput) (model.OfferPlaced, error)
 }
 
-// BookingHandler serves the passenger booking endpoints (api_contract/passenger/passenger_booking.yaml).
-type BookingHandler struct {
+// BookingController serves api_contract/passenger/passenger_booking.yaml.
+type BookingController struct {
 	bookings BookingUseCase
-	auth     AccessTokenAuthenticator
+	auth     middleware.AccessTokenAuthenticator
 }
 
-// NewBookingHandler returns a handler whose routes need a passenger access token checked by auth.
-func NewBookingHandler(bookings BookingUseCase, auth AccessTokenAuthenticator) *BookingHandler {
-	return &BookingHandler{bookings: bookings, auth: auth}
+// NewBookingController returns a controller whose routes need a passenger access token checked by auth.
+func NewBookingController(bookings BookingUseCase, auth middleware.AccessTokenAuthenticator) *BookingController {
+	return &BookingController{bookings: bookings, auth: auth}
 }
 
 // RegisterRoutes mounts /bookings on the given group (e.g. /api/v1), behind the access token.
-func (h *BookingHandler) RegisterRoutes(rg *gin.RouterGroup) {
-	bookings := rg.Group(bookingsPath, RequireAccessToken(h.auth))
-	bookings.POST("", h.create)
-	bookings.GET(nearbyDriversPath, h.nearbyDrivers)
-	bookings.POST(matchPath, h.match)
+func (ctrl *BookingController) RegisterRoutes(rg *gin.RouterGroup) {
+	bookings := rg.Group(bookingsPath, middleware.RequireAccessToken(ctrl.auth))
+	bookings.POST("", ctrl.create)
+	bookings.GET(nearbyDriversPath, ctrl.nearbyDrivers)
+	bookings.POST(matchPath, ctrl.match)
 }
 
 // create handles POST /bookings (step 1, draft booking).
-func (h *BookingHandler) create(c *gin.Context) {
+func (ctrl *BookingController) create(c *gin.Context) {
 	var req dto.CreateBookingRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBindingError(c, err)
+		httperror.WriteBinding(c, err)
 		return
 	}
-	draft, err := h.bookings.CreateDraft(c.Request.Context(), c.GetString(userIDKey), service.CreateBookingInput{
+	draft, err := ctrl.bookings.CreateDraft(c.Request.Context(), middleware.UserID(c), service.CreateBookingInput{
 		Pickup: service.BookingPoint{
 			PlaceID: req.Pickup.PlaceID, Label: req.Pickup.Label, Lat: *req.Pickup.Lat, Lng: *req.Pickup.Lng, Note: req.Pickup.Note,
 		},
@@ -62,7 +64,7 @@ func (h *BookingHandler) create(c *gin.Context) {
 		PassengerCount: req.PassengerCount,
 	})
 	if err != nil {
-		writeError(c, err)
+		httperror.Write(c, err)
 		return
 	}
 	b := draft.Booking
@@ -75,15 +77,15 @@ func (h *BookingHandler) create(c *gin.Context) {
 		Fare: dto.FareResponse{
 			Base: b.FareBase, Distance: b.FareDistance, Time: b.FareTime, BookingFee: b.BookingFee, Total: b.FareTotal,
 		},
-		ExpiresAt: formatTime(b.ExpiresAt),
+		ExpiresAt: dto.FormatTime(b.ExpiresAt),
 	})
 }
 
 // nearbyDrivers handles GET /bookings/:booking_id/nearby-drivers (step 2a, manual mode).
-func (h *BookingHandler) nearbyDrivers(c *gin.Context) {
-	nearby, err := h.bookings.NearbyDrivers(c.Request.Context(), c.GetString(userIDKey), c.Param(bookingIDKey))
+func (ctrl *BookingController) nearbyDrivers(c *gin.Context) {
+	nearby, err := ctrl.bookings.NearbyDrivers(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey))
 	if err != nil {
-		writeError(c, err)
+		httperror.Write(c, err)
 		return
 	}
 	cards := make([]dto.DriverCard, 0, len(nearby.Drivers))
@@ -94,17 +96,17 @@ func (h *BookingHandler) nearbyDrivers(c *gin.Context) {
 }
 
 // match handles POST /bookings/:booking_id/match (step 2b).
-func (h *BookingHandler) match(c *gin.Context) {
+func (ctrl *BookingController) match(c *gin.Context) {
 	var req dto.MatchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		writeBindingError(c, err)
+		httperror.WriteBinding(c, err)
 		return
 	}
 	mode := model.MatchMethod(req.Mode)
-	placed, err := h.bookings.Match(c.Request.Context(), c.GetString(userIDKey), c.Param(bookingIDKey),
+	placed, err := ctrl.bookings.Match(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey),
 		service.MatchInput{Mode: mode, DriverID: req.DriverID})
 	if err != nil {
-		writeError(c, err)
+		httperror.Write(c, err)
 		return
 	}
 	method := string(mode)
@@ -113,7 +115,7 @@ func (h *BookingHandler) match(c *gin.Context) {
 		Status:    string(placed.Booking.Status),
 		Matching: dto.MatchingResponse{
 			Method:         &method,
-			OfferExpiresAt: optionalTime(&placed.Offer.ExpiresAt),
+			OfferExpiresAt: dto.OptionalTime(&placed.Offer.ExpiresAt),
 		},
 	}
 	if mode == model.MatchMethodManual {

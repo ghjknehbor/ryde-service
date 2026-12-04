@@ -14,7 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ryde-service/internal/handler"
+	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/model"
 	"ryde-service/internal/repository"
 	"ryde-service/internal/service"
@@ -44,7 +44,7 @@ func (stubRoutes) ComputeRoute(context.Context, model.LatLng, model.LatLng, mode
 func TestBookingFlow_CreateListMatchExpire(t *testing.T) {
 	pool := newPool(t)
 	repo := repository.NewBookingRepository(pool)
-	passenger := newPassenger(t, pool)
+	rider := newPassenger(t, pool)
 	pickup := isolatedPickup()
 	driverID := placeDriver(t, pool, kmNorth(pickup, 1.4), model.VehicleTypeCar, 6, time.Now())
 
@@ -52,7 +52,7 @@ func TestBookingFlow_CreateListMatchExpire(t *testing.T) {
 	now := func() time.Time { return clock }
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	handler.NewBookingHandler(service.NewBookingService(repo, stubRoutes{}, now), fixedAuth{passenger.ID}).
+	passenger.NewBookingController(service.NewBookingService(repo, stubRoutes{}, now), fixedAuth{rider.ID}).
 		RegisterRoutes(router.Group("/api/v1"))
 	worker := service.NewOfferExpiryWorker(repo, now)
 
@@ -98,7 +98,7 @@ func TestBookingFlow_CreateListMatchExpire(t *testing.T) {
 	clock = clock.Add(service.OfferTTL + time.Second)
 	worker.Sweep(context.Background())
 
-	got, err := repo.GetForPassenger(context.Background(), created.BookingID, passenger.ID)
+	got, err := repo.GetForPassenger(context.Background(), created.BookingID, rider.ID)
 	if err != nil || got.Status != model.BookingStatusDraft || *got.MatchLastResult != model.MatchResultDriverNoResponse {
 		t.Fatalf("after sweep = %+v, %v; want draft with driver_no_response", got, err)
 	}

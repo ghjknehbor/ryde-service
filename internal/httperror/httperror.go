@@ -1,4 +1,7 @@
-package handler
+// Package httperror writes errors in the contract error envelope (the @ControllerAdvice of
+// Spring Boot): domain errors become their HTTP status and code, binding errors name the JSON
+// fields that failed, and unknown errors are hidden behind a generic 500.
+package httperror
 
 import (
 	"errors"
@@ -8,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/gin-gonic/gin"
@@ -50,31 +52,9 @@ const (
 	msgInternalError = "internal server error"
 	msgMalformedBody = "request body is not valid JSON or a field has the wrong type"
 
-	jsonTag          = "json"
-	jsonTagSkip      = "-"
-	wibZoneName      = "WIB"
-	wibOffsetFromUTC = 7 * time.Hour
+	jsonTag     = "json"
+	jsonTagSkip = "-"
 )
-
-// wib is Western Indonesia Time (+07:00); the contracts give times with this offset.
-var wib = time.FixedZone(wibZoneName, int(wibOffsetFromUTC/time.Second))
-
-// formatTime writes a time in WIB (+07:00), as the contracts do; nil gives "".
-func formatTime(t *time.Time) string {
-	if t == nil {
-		return ""
-	}
-	return t.In(wib).Format(time.RFC3339)
-}
-
-// optionalTime is formatTime for nullable JSON fields.
-func optionalTime(t *time.Time) *string {
-	if t == nil {
-		return nil
-	}
-	s := formatTime(t)
-	return &s
-}
 
 // init makes Gin's validator report fields by their JSON names (vehicle.plate_number), so binding
 // errors speak the contract's language instead of exposing Go struct and field names.
@@ -103,8 +83,8 @@ type errorSpec struct {
 // client gets only the sentinel's message; the full error goes to the log for operations.
 var upstreamErrors = []error{model.ErrMapsUnavailable}
 
-// errorSpecs maps domain errors to responses, like @ControllerAdvice. Order does not matter:
-// every domain error matches at most one sentinel.
+// errorSpecs maps domain errors to responses. Order does not matter: every domain error matches
+// at most one sentinel.
 var errorSpecs = []errorSpec{
 	{model.ErrInvalidInput, http.StatusBadRequest, codeValidationError},
 	{model.ErrWeakPassword, http.StatusBadRequest, codeWeakPassword},
@@ -132,16 +112,16 @@ var errorSpecs = []errorSpec{
 	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
 }
 
-// writeError writes err in the contract error envelope with its default status.
+// Write writes err in the contract error envelope with its default status and aborts the request.
 // Unknown errors are logged and hidden behind a generic 500 so internals never leak to clients.
-func writeError(c *gin.Context, err error) {
-	writeErrorWithStatus(c, err, 0)
+func Write(c *gin.Context, err error) {
+	WriteWithStatus(c, err, 0)
 }
 
-// writeErrorWithStatus is writeError with the status replaced when status is not 0.
+// WriteWithStatus is Write with the status replaced when status is not 0.
 // Used where a contract gives the same code a different status (INVALID_CODE is 400 during setup
 // but 401 at login).
-func writeErrorWithStatus(c *gin.Context, err error, status int) {
+func WriteWithStatus(c *gin.Context, err error, status int) {
 	for _, spec := range errorSpecs {
 		if !errors.Is(err, spec.sentinel) {
 			continue
@@ -172,13 +152,14 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 	}
 	var locked *model.AccountLockedError
 	if errors.As(err, &locked) {
-		body.LockedUntil = formatTime(&locked.Until)
+		body.LockedUntil = dto.FormatTime(&locked.Until)
 	}
 }
 
-// writeBindingError answers a request body that failed JSON parsing or the binding tags.
-// The message names the JSON fields and rules that failed, never Go types or parser internals.
-func writeBindingError(c *gin.Context, err error) {
+// WriteBinding answers a request body that failed JSON parsing or the binding tags and aborts the
+// request. The message names the JSON fields and rules that failed, never Go types or parser
+// internals.
+func WriteBinding(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(http.StatusBadRequest,
 		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: bindingErrorMessage(err)}})
 }

@@ -6,7 +6,7 @@ import (
 )
 
 // Domain errors. The repository returns them, the service passes them on,
-// and the handler maps them to HTTP status codes and the contract error codes
+// and httperror maps them to HTTP status codes and the contract error codes
 // (like @ControllerAdvice in Spring).
 // Callers compare with errors.Is, so wrapping them with fmt.Errorf("...: %w", err) is safe.
 var (

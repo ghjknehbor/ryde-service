@@ -18,8 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ryde-service/internal/config"
+	"ryde-service/internal/controller/driver"
+	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/database"
-	"ryde-service/internal/handler"
 	"ryde-service/internal/maps"
 	"ryde-service/internal/model"
 	"ryde-service/internal/repository"
@@ -65,7 +66,7 @@ func run() error {
 	}
 	defer pool.Close()
 
-	handlers, offerWorker, err := wire(cfg, pool)
+	controllers, offerWorker, err := wire(cfg, pool)
 	if err != nil {
 		return err
 	}
@@ -84,7 +85,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           server.NewRouter(handlers),
+		Handler:           server.NewRouter(controllers),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -131,17 +132,17 @@ func loadSettingsFile() error {
 	return nil
 }
 
-// wire builds repository -> service -> handler for every feature, plus the offer expiry worker.
+// wire builds repository -> service -> controller for every feature, plus the offer expiry worker.
 // Passenger and driver each get their own AuthService, bound to their own table.
-func wire(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, *service.OfferExpiryWorker, error) {
+func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, *service.OfferExpiryWorker, error) {
 	hasher := security.NewArgon2idHasher()
 	tokens, err := security.NewTokenIssuer(cfg.JWTSecret, nil)
 	if err != nil {
-		return server.Handlers{}, nil, err
+		return server.Controllers{}, nil, err
 	}
 	fieldCipher, err := security.NewFieldCipher(cfg.DataEncryptionKey)
 	if err != nil {
-		return server.Handlers{}, nil, err
+		return server.Controllers{}, nil, err
 	}
 
 	newAuth := func(role model.Role) (*service.AuthService, error) {
@@ -156,11 +157,11 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, *service.Offe
 	}
 	passengerAuth, err := newAuth(model.RolePassenger)
 	if err != nil {
-		return server.Handlers{}, nil, err
+		return server.Controllers{}, nil, err
 	}
 	driverAuth, err := newAuth(model.RoleDriver)
 	if err != nil {
-		return server.Handlers{}, nil, err
+		return server.Controllers{}, nil, err
 	}
 
 	passengerService := service.NewPassengerService(repository.NewPassengerRepository(pool), hasher, passengerAuth, nil)
@@ -168,11 +169,10 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Handlers, *service.Offe
 	bookingRepo := repository.NewBookingRepository(pool)
 	bookingService := service.NewBookingService(bookingRepo, maps.NewRoutesClient(cfg.GoogleMapsAPIKey, "", nil), nil)
 
-	return server.Handlers{
-		Passenger:     handler.NewPassengerHandler(passengerService),
-		Driver:        handler.NewDriverHandler(driverService),
-		Booking:       handler.NewBookingHandler(bookingService, passengerAuth),
-		PassengerAuth: handler.NewAuthHandler(passengerAuth),
-		DriverAuth:    handler.NewAuthHandler(driverAuth),
+	return server.Controllers{
+		PassengerAuth:    passenger.NewAuthController(passengerService, passengerAuth),
+		PassengerBooking: passenger.NewBookingController(bookingService, passengerAuth),
+		PassengerProfile: passenger.NewProfileController(passengerService),
+		DriverAuth:       driver.NewAuthController(driverService, driverAuth),
 	}, service.NewOfferExpiryWorker(bookingRepo, nil), nil
 }

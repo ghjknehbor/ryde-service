@@ -104,16 +104,21 @@ Known gaps: see [Known gaps](#known-gaps) at the end of this file.
 
 ## Architecture: "MVC" in Go
 
-A JSON API has no View, so this is a layered pattern: **handler → service → repository**, with shared domain types in `model`.
+A JSON API has no View, so this is a layered pattern: **controller → service → repository**, with shared domain types in `model`.
 
 ```
 cmd/ryde-service/main.go   entry point and wiring (composition root)
 internal/
   config/                  env-based configuration
   database/                pgx connection pool
-  server/                  Gin engine, middleware, route registration
-  handler/                 HTTP layer, one file per feature (passenger.go, ...)
-  dto/                     request/response JSON shapes
+  server/                  Gin engine, global middleware, route registration
+  controller/              HTTP layer, one folder per role, one controller per contract file
+    auth/                  auth endpoints both roles share (TOTP, login, 2FA, refresh, logout)
+    passenger/             auth-controller.go, booking-controller.go, profile-controller.go
+    driver/                auth-controller.go
+  middleware/              access-token authentication, request body cap
+  httperror/               domain and binding errors to the contract error envelope
+  dto/                     request/response JSON shapes, WIB time formatting
   service/                 business logic
   repository/              SQL data access
   model/                   one struct per table (auth tables as views in auth.go), every DB enum, domain errors (the only model package)
@@ -121,6 +126,7 @@ internal/
   maps/                    Google Routes API client (route distance, duration, polyline)
 migrations/                ERD (database.dbml) and SQL migrations, append-only
 test/                      tests, one folder per internal package (external <pkg>_test packages)
+  controller/controllertest/  request helpers shared by the controller tests
   integration/             repository SQL against PostgreSQL (-tags integration)
 ```
 
@@ -128,21 +134,22 @@ test/                      tests, one folder per internal package (external <pkg
 
 ### Coming from Spring Boot
 
-| Spring Boot                  | Here                                                              |
-| ---------------------------- | ----------------------------------------------------------------- |
-| `@RestController`            | `handler/passenger.go`: bind → call service → write JSON          |
-| `@Service`                   | `service/passenger.go`: business rules, no Gin, no SQL            |
-| `@Repository` / JPA          | `repository/passenger.go`: plain SQL with pgx                     |
-| `@Entity`                    | `model/passenger.go`: plain struct, no annotations                |
-| DTO + `@Valid`               | `dto/passenger.go` with `binding:"..."` tags                      |
-| `@ControllerAdvice`          | `writeError` in the handler maps `model.Err*` to status codes     |
-| `@Autowired`, component scan | Constructors called by hand in `main.go`                          |
-| `application.yml`            | `config.Load()` from env vars, `.env` loaded first for local runs |
-| Mockito                      | Small hand-written fakes that satisfy an interface                |
+| Spring Boot                     | Here                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------ |
+| `@RestController`               | `controller/passenger/booking-controller.go`: bind → call service → write JSON |
+| `@Service`                      | `service/passenger.go`: business rules, no Gin, no SQL                         |
+| `@Repository` / JPA             | `repository/passenger.go`: plain SQL with pgx                                  |
+| `@Entity`                       | `model/passenger.go`: plain struct, no annotations                             |
+| DTO + `@Valid`                  | `dto/passenger.go` with `binding:"..."` tags                                   |
+| `@ControllerAdvice`             | `httperror.Write` maps `model.Err*` to status codes                            |
+| `Filter` / `HandlerInterceptor` | `middleware.RequireAccessToken`, `middleware.LimitRequestBody`                 |
+| `@Autowired`, component scan    | Constructors called by hand in `main.go`                                       |
+| `application.yml`               | `config.Load()` from env vars, `.env` loaded first for local runs              |
+| Mockito                         | Small hand-written fakes that satisfy an interface                             |
 
 Go idioms used:
 
-- **Interfaces belong to the consumer.** `service.PassengerStore` is declared in the service package and `handler.PassengerUseCase` in the handler package. Implementations never say `implements`; any type with the right methods fits. That is how tests swap in fakes.
+- **Interfaces belong to the consumer.** `service.PassengerStore` is declared in the service package and `passenger.BookingUseCase` in the passenger controller package. Implementations never say `implements`; any type with the right methods fits. That is how tests swap in fakes.
 - **Accept interfaces, return structs.** Constructors return concrete types (`*PassengerService`).
 - **Errors are values.** Domain errors are sentinel values checked with `errors.Is`; no exceptions.
 - **`context.Context` flows from the request down to SQL**, so a cancelled request cancels its query.
@@ -176,7 +183,7 @@ logout      [Bearer access token] revokes this device's refresh token
 | Passwords: 8+ characters and not on the embedded common-password list (SecLists, MIT)                                                                                                                               | `security/common_passwords.txt`                                                |
 | Refresh tokens live 30 days                                                                                                                                                                                         | `service/auth.go`                                                              |
 | Driver payout account is validated but not sent anywhere yet: `payout_account_ref` stays NULL                                                                                                                       | `service/driver.go`, gap G-2                                                   |
-| Request bodies are capped at 64 KiB; validation errors name the JSON fields, never Go types                                                                                                                         | `handler/middleware.go`, `handler/errors.go`                                   |
+| Request bodies are capped at 64 KiB; validation errors name the JSON fields, never Go types                                                                                                                         | `middleware/middleware.go`, `httperror/httperror.go`                           |
 
 ## Passenger booking
 
@@ -206,8 +213,8 @@ worker every 5 s, offer older than 60 s ─► manual: back to draft (driver_no_
 | Every status change appends a `booking_events` row (actor passenger, or system for the worker)                                                                                                                                                  | `repository/booking.go` `insertEvent`                          |
 | One active booking per passenger (offering through in_trip): `match` on another booking answers `409 ACTIVE_BOOKING_EXISTS`; checked under the booking lock, guaranteed by `bookings_one_active_per_passenger_idx` (migration 0003)             | `repository/booking.go` `ensureNoOtherActiveBooking`           |
 | A draft past `expires_at` cannot be listed or matched (`409 INVALID_STATUS`), checked again under the booking lock, until the expiry job sets it to `expired` (G-9)                                                                             | `model.Booking.Expired`                                        |
-| Google errors: the client gets only "maps service unavailable"; the cause (network error, upstream status) is logged. Redirects are not followed, so the key is never forwarded                                                                 | `handler/errors.go` `upstreamErrors`, `maps/routes.go`         |
-| `pickup.entrance_id` is accepted but not stored (no column); `pickup.label` goes to `pickup_point_label` (A5)                                                                                                                                   | `handler/booking.go`                                           |
+| Google errors: the client gets only "maps service unavailable"; the cause (network error, upstream status) is logged. Redirects are not followed, so the key is never forwarded                                                                 | `httperror/httperror.go` `upstreamErrors`, `maps/routes.go`    |
+| `pickup.entrance_id` is accepted but not stored (no column); `pickup.label` goes to `pickup_point_label` (A5)                                                                                                                                   | `controller/passenger/booking-controller.go`                   |
 
 A driver's location and availability are set by the Driver Availability API, which is not built yet; until then,
 set them in the database to try matching:
@@ -216,11 +223,11 @@ set them in the database to try matching:
 ### Adding a feature (booking is the worked example)
 
 1. Tables already exist in `0001_init_schema.sql`; schema changes go in a new `migrations/000N_xxx.sql`
-2. The types already exist (`model/booking.go`, `model/offer.go`, enums in `model/enums.go`); add new errors in `model/errors.go`, mapped to a code in `handler/errors.go`. A new DB enum value goes in `enums.go` too: `test/model/enums_test.go` fails until both agree
+2. The types already exist (`model/booking.go`, `model/offer.go`, enums in `model/enums.go`); add new errors in `model/errors.go`, mapped to a code in `httperror/httperror.go`. A new DB enum value goes in `enums.go` too: `test/model/enums_test.go` fails until both agree
 3. `repository/booking.go`
 4. `service/booking.go` with its `BookingStore` interface, plus `test/service/booking_test.go`
-5. `dto/booking.go`, `handler/booking.go` with `RegisterRoutes`, plus `test/handler/booking_test.go`; protect routes with `handler.RequireAccessToken`
-6. Add the handler to `server.Handlers` and wire it in `main.go`
+5. `dto/booking.go`, `controller/passenger/booking-controller.go` (`passenger.BookingController`) with `RegisterRoutes`, plus `test/controller/passenger/booking-controller_test.go`; protect routes with `middleware.RequireAccessToken`. Controller file names are kebab-case; one controller per contract file, in the folder of its role
+6. Add the controller to `server.Controllers` and wire it in `main.go`
 
 ## Known gaps
 

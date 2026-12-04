@@ -1,4 +1,4 @@
-package handler_test
+package passenger_test
 
 import (
 	"context"
@@ -11,13 +11,16 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ryde-service/internal/handler"
+	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/model"
 	"ryde-service/internal/service"
+	ct "ryde-service/test/controller/controllertest"
 )
 
 const (
-	bookingsPath    = apiPrefix + "/bookings"
+	validAccess     = ct.ValidAccess
+	testUserID      = ct.TestUserID
+	bookingsPath    = ct.APIPrefix + "/bookings"
 	bookingID       = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	driverID        = "3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 	nearbyPath      = bookingsPath + "/" + bookingID + "/nearby-drivers"
@@ -32,7 +35,7 @@ const (
 // offerExpiry is 16:03:30 WIB, the contract's example.
 var offerExpiry = time.Date(2026, 11, 30, 9, 3, 30, 0, time.UTC)
 
-// fakeBookings is a handler.BookingUseCase returning err from every call, or canned results.
+// fakeBookings is a passenger.BookingUseCase returning err from every call, or canned results.
 type fakeBookings struct {
 	err         error
 	passengerID string
@@ -72,10 +75,9 @@ func andi() model.NearbyDriver {
 		VehicleModel: "Avanza", VehicleColour: "Silver", DistanceKM: 1.2, ETAMin: 4}
 }
 
-func newBookingRouter(uc handler.BookingUseCase) *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	handler.NewBookingHandler(uc, fakeAuth{}).RegisterRoutes(router.Group(apiPrefix))
+func newBookingRouter(uc passenger.BookingUseCase) *gin.Engine {
+	router := ct.NewRouter()
+	passenger.NewBookingController(uc, ct.FakeAuthenticator{}).RegisterRoutes(router.Group(ct.APIPrefix))
 	return router
 }
 
@@ -86,17 +88,17 @@ func TestBookingRoutes_RequireAccessToken(t *testing.T) {
 		{http.MethodGet, nearbyPath, ""},
 		{http.MethodPost, matchBookingURL, automaticBody},
 	} {
-		rec := doRequestWithToken(router, r.method, r.path, r.body, "wrong-token")
-		assertResponse(t, rec, http.StatusUnauthorized, `"code":"UNAUTHORIZED"`)
+		rec := ct.DoRequestWithToken(router, r.method, r.path, r.body, "wrong-token")
+		ct.AssertResponse(t, rec, http.StatusUnauthorized, `"code":"UNAUTHORIZED"`)
 	}
 }
 
 func TestCreateBooking_Created(t *testing.T) {
 	uc := &fakeBookings{}
 
-	rec := doRequestWithToken(newBookingRouter(uc), http.MethodPost, bookingsPath, createBody, validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodPost, bookingsPath, createBody, validAccess)
 
-	assertResponse(t, rec, http.StatusCreated, `{"booking_id":"`+bookingID+`","status":"draft","vehicle_type":"car",`+
+	ct.AssertResponse(t, rec, http.StatusCreated, `{"booking_id":"`+bookingID+`","status":"draft","vehicle_type":"car",`+
 		`"passenger_count":2,"route":{"distance_km":12.4,"duration_min":28,"polyline":"rfme@cwpjS"},`+
 		`"fare":{"base":8000,"distance":37200,"time":8400,"booking_fee":2000,"total":55600},`+
 		`"expires_at":"2026-11-30T16:17:00+07:00"}`)
@@ -110,9 +112,9 @@ func TestCreateBooking_Created(t *testing.T) {
 func TestCreateBooking_ZeroCoordinatesAreValid(t *testing.T) {
 	body := strings.Replace(createBody, `"lat":-6.30121,"lng":106.6536`, `"lat":0,"lng":0`, 1)
 
-	rec := doRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, bookingsPath, body, validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, bookingsPath, body, validAccess)
 
-	assertResponse(t, rec, http.StatusCreated, "")
+	ct.AssertResponse(t, rec, http.StatusCreated, "")
 }
 
 func TestCreateBooking_BindingErrors(t *testing.T) {
@@ -135,10 +137,10 @@ func TestCreateBooking_BindingErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := doRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, bookingsPath, tt.body, validAccess)
+			rec := ct.DoRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, bookingsPath, tt.body, validAccess)
 
-			assertResponse(t, rec, http.StatusBadRequest, `"code":"VALIDATION_ERROR"`)
-			assertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
+			ct.AssertResponse(t, rec, http.StatusBadRequest, `"code":"VALIDATION_ERROR"`)
+			ct.AssertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
 		})
 	}
 }
@@ -168,8 +170,8 @@ func TestBookingErrors(t *testing.T) {
 				{http.MethodGet, nearbyPath, ""},
 				{http.MethodPost, matchBookingURL, automaticBody},
 			} {
-				rec := doRequestWithToken(router, r.method, r.path, r.body, validAccess)
-				assertResponse(t, rec, tt.wantStatus, `"code":"`+tt.wantCode+`"`)
+				rec := ct.DoRequestWithToken(router, r.method, r.path, r.body, validAccess)
+				ct.AssertResponse(t, rec, tt.wantStatus, `"code":"`+tt.wantCode+`"`)
 			}
 		})
 	}
@@ -179,9 +181,9 @@ func TestBookingErrors_UpstreamCauseIsNotSent(t *testing.T) {
 	cause := fmt.Errorf("%w: Post \"https://routes.googleapis.com\": dial tcp: routes api answered 403", model.ErrMapsUnavailable)
 	router := newBookingRouter(&fakeBookings{err: cause})
 
-	rec := doRequestWithToken(router, http.MethodPost, bookingsPath, createBody, validAccess)
+	rec := ct.DoRequestWithToken(router, http.MethodPost, bookingsPath, createBody, validAccess)
 
-	assertResponse(t, rec, http.StatusServiceUnavailable, `{"error":{"code":"MAPS_UNAVAILABLE","message":"maps service unavailable, please try again"}}`)
+	ct.AssertResponse(t, rec, http.StatusServiceUnavailable, `{"error":{"code":"MAPS_UNAVAILABLE","message":"maps service unavailable, please try again"}}`)
 	for _, leak := range []string{"dial", "403", "googleapis"} {
 		if strings.Contains(rec.Body.String(), leak) {
 			t.Errorf("body %s leaks %q", rec.Body, leak)
@@ -192,9 +194,9 @@ func TestBookingErrors_UpstreamCauseIsNotSent(t *testing.T) {
 func TestNearbyDrivers_OK(t *testing.T) {
 	uc := &fakeBookings{nearby: service.NearbyDrivers{RadiusKM: 2, Drivers: []model.NearbyDriver{andi()}}}
 
-	rec := doRequestWithToken(newBookingRouter(uc), http.MethodGet, nearbyPath, "", validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodGet, nearbyPath, "", validAccess)
 
-	assertResponse(t, rec, http.StatusOK, `{"radius_km":2,"drivers":[{"driver_id":"`+driverID+`","first_name":"Andi",`+
+	ct.AssertResponse(t, rec, http.StatusOK, `{"radius_km":2,"drivers":[{"driver_id":"`+driverID+`","first_name":"Andi",`+
 		`"rating":4.8,"profile_photo_url":null,"vehicle":{"make":"Toyota","model":"Avanza","colour":"Silver"},"eta_min":4}]}`)
 	if strings.Contains(rec.Body.String(), "Pratama") || strings.Contains(rec.Body.String(), "1.2") {
 		t.Errorf("body %s shows the full name or the distance", rec.Body)
@@ -204,17 +206,17 @@ func TestNearbyDrivers_OK(t *testing.T) {
 func TestNearbyDrivers_EmptyListIsArray(t *testing.T) {
 	uc := &fakeBookings{nearby: service.NearbyDrivers{RadiusKM: 5}}
 
-	rec := doRequestWithToken(newBookingRouter(uc), http.MethodGet, nearbyPath, "", validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodGet, nearbyPath, "", validAccess)
 
-	assertResponse(t, rec, http.StatusOK, `{"radius_km":5,"drivers":[]}`)
+	ct.AssertResponse(t, rec, http.StatusOK, `{"radius_km":5,"drivers":[]}`)
 }
 
 func TestMatch_Manual(t *testing.T) {
 	uc := &fakeBookings{}
 
-	rec := doRequestWithToken(newBookingRouter(uc), http.MethodPost, matchBookingURL, manualBody, validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodPost, matchBookingURL, manualBody, validAccess)
 
-	assertResponse(t, rec, http.StatusOK, `{"booking_id":"`+bookingID+`","status":"offering","matching":{"method":"manual",`+
+	ct.AssertResponse(t, rec, http.StatusOK, `{"booking_id":"`+bookingID+`","status":"offering","matching":{"method":"manual",`+
 		`"offer_expires_at":"2026-11-30T16:03:30+07:00","last_result":null},"offered_driver":{"driver_id":"`+driverID+`"`)
 	if uc.matchIn.Mode != model.MatchMethodManual || *uc.matchIn.DriverID != driverID || uc.passengerID != testUserID {
 		t.Errorf("use case got %+v for %s, want manual with the driver for the caller", uc.matchIn, uc.passengerID)
@@ -222,9 +224,9 @@ func TestMatch_Manual(t *testing.T) {
 }
 
 func TestMatch_AutomaticHidesDriver(t *testing.T) {
-	rec := doRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, matchBookingURL, automaticBody, validAccess)
+	rec := ct.DoRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, matchBookingURL, automaticBody, validAccess)
 
-	assertResponse(t, rec, http.StatusOK, `"matching":{"method":"automatic","offer_expires_at":"2026-11-30T16:03:30+07:00",`+
+	ct.AssertResponse(t, rec, http.StatusOK, `"matching":{"method":"automatic","offer_expires_at":"2026-11-30T16:03:30+07:00",`+
 		`"last_result":null},"offered_driver":null}`)
 }
 
@@ -241,9 +243,9 @@ func TestMatch_BindingErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := doRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, matchBookingURL, tt.body, validAccess)
+			rec := ct.DoRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, matchBookingURL, tt.body, validAccess)
 
-			assertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
+			ct.AssertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
 		})
 	}
 }
