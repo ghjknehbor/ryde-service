@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
-  title: Ryde – System Payment Webhook API
-  version: 2.0.0
+  title: Ryde – System Payment Webhook & Background Jobs API
+  version: 3.0.0
   description: |
     Server-side flow with no app screen. The payment webhook is the only endpoint; it is called
     by the payment gateway, not by the app. The other steps are internal processes with no
@@ -12,23 +12,39 @@ info:
     1. verifies the signature or callback token;
     2. ignores an event it has already processed (same event ID) – still answers 200;
     3. checks the amount against the booking;
-    4. marks the booking `paid`;
-    5. runs matching after payment.
+    4. records the payment (`paid_at`);
+    5. runs assignment after payment.
 
-    **2. Matching after payment (internal, no endpoint):**
-    - The reserved driver is assigned (`status: assigned`), the reservation becomes final and the
-      driver gets the `booking_assigned` push notification.
-    - If the reserved driver went offline during checkout: search again from 1 km up to 5 km.
-      If nobody is found: `status: no_driver` and a full refund is created.
+    **2. Assignment after payment (internal, no endpoint):**
+    - Normal case – the booking is `driver_accepted`: booking → `assigned`, driver status
+      `awaiting_payment` → `on_booking`, push `booking_assigned` to the driver.
+    - Late payment – the driver was already released (payment arrived after `payment_due_by`):
+      start an automatic offer round for the paid booking (`offering`). The first driver who
+      accepts is assigned directly, without a second payment. If nobody within 5 km accepts:
+      `no_driver` and a full refund is created.
 
-    **3. Payout (internal, no endpoint):**
+    **3. Offer round (internal, no endpoint):**
+    - One offer at a time, 60 s each. Offer `pending` → `accepted` / `rejected` / `expired` /
+      `withdrawn`. Driver status `available` → `offered`, and back to `available` when the offer
+      is rejected, expires or is withdrawn.
+    - Automatic mode: shortest ETA first, 1 km widening to 5 km; drivers who rejected or didn't
+      answer this booking are skipped. Nobody left → `no_driver`.
+    - Manual mode: one offer to the picked driver; on reject or expiry the booking goes back
+      to `draft` (`matching.last_result`).
+
+    **4. Payout (internal, no endpoint):**
     - Runs on `POST /bookings/{booking_id}/complete`: fare − booking fee − commission to the
       driver's payout account. Retried 3 times, then logged for the team.
 
-    **4. Scheduler (internal, no endpoint):**
-    - Releases a reserved driver after 3 minutes without payment.
-    - Expires unpaid draft bookings after 15 minutes (`status: expired`).
-    - Sets drivers offline after 2 minutes without a location update.
+    **5. Scheduler (internal, no endpoint):**
+    - Expires an unanswered offer after 60 seconds: offer `expired`, driver `available`, then the
+      next driver (automatic) or back to `draft` with `driver_no_response` (manual).
+    - Releases an accepted driver after 3 minutes without payment: driver `available`, push
+      `booking_released` (`payment_timeout`), booking back to `draft` with `payment_timeout`.
+    - Expires unpaid bookings 15 minutes after creation (`status: expired`); withdraws a pending
+      offer (push `offer_withdrawn`) or releases an accepted driver (push `booking_released`).
+    - Sets drivers in `available` or `offered` to `offline` after 2 minutes without a location
+      update; a pending offer then expires.
     - Closes rating windows after 24 hours.
 
     Base path prefix: /api/v1

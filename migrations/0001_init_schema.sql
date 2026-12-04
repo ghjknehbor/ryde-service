@@ -6,6 +6,8 @@
 --   * Indexes on foreign keys the DBML leaves unindexed:
 --     bookings.vehicle_id, bookings.fare_setting_id, payment_webhook_events.payment_id,
 --     refunds.payment_id, payouts.booking_id.
+--   * Partial unique indexes ride_offers_pending_booking_idx and ride_offers_pending_driver_idx
+--     (at most one pending offer per booking and per driver; the DBML states this in a note).
 --
 -- Money is whole rupiah (IDR) in BIGINT. Columns marked (enc) hold application-level
 -- ciphertext (AES-256-GCM, base64). gen_random_uuid() is built into PostgreSQL 13+.
@@ -17,11 +19,29 @@ CREATE TYPE driver_status AS ENUM ('active', 'suspended');
 
 CREATE TYPE vehicle_type AS ENUM ('car', 'motorbike');
 
+CREATE TYPE driver_availability AS ENUM (
+  'offline',
+  'available',
+  'offered',
+  'awaiting_payment',
+  'on_booking'
+);
+
 CREATE TYPE match_method AS ENUM ('automatic', 'manual');
+
+CREATE TYPE match_result AS ENUM (
+  'driver_rejected',
+  'driver_no_response',
+  'driver_cancelled',
+  'payment_timeout'
+);
+
+CREATE TYPE offer_status AS ENUM ('pending', 'accepted', 'rejected', 'expired', 'withdrawn');
 
 CREATE TYPE booking_status AS ENUM (
   'draft',
-  'paid',
+  'offering',
+  'driver_accepted',
   'assigned',
   'arrived',
   'in_trip',
@@ -67,6 +87,8 @@ CREATE TABLE passengers (
   password_hash VARCHAR(255) NOT NULL, -- Argon2id encoded hash
   totp_secret VARCHAR(255), -- (enc)
   totp_enabled_at TIMESTAMPTZ,
+  totp_failed_attempts SMALLINT NOT NULL DEFAULT 0, -- wrong codes while confirming setup; 5 means start setup again
+  totp_last_used_step BIGINT, -- unix/30 of the last accepted code; this step or older is a replay
   biometric_public_key VARCHAR(512),
   biometric_registered_at TIMESTAMPTZ,
   device_id VARCHAR(120),
@@ -94,13 +116,16 @@ CREATE TABLE drivers (
   password_hash VARCHAR(255) NOT NULL,
   totp_secret VARCHAR(255), -- (enc)
   totp_enabled_at TIMESTAMPTZ,
+  totp_failed_attempts SMALLINT NOT NULL DEFAULT 0,
+  totp_last_used_step BIGINT,
   biometric_public_key VARCHAR(512),
   biometric_registered_at TIMESTAMPTZ,
   device_id VARCHAR(120),
   licence_number VARCHAR(255) NOT NULL, -- (enc)
-  status driver_status NOT NULL DEFAULT 'active',
+  status driver_status NOT NULL DEFAULT 'active', -- account status, not the offer state
   payout_account_ref VARCHAR(100),
-  is_online BOOLEAN NOT NULL DEFAULT false,
+  availability driver_availability NOT NULL DEFAULT 'offline', -- offer state machine (API field driver_status)
+  availability_changed_at TIMESTAMPTZ,
   last_lat NUMERIC(9, 6),
   last_lng NUMERIC(9, 6),
   last_seen_at TIMESTAMPTZ,
@@ -116,7 +141,7 @@ CREATE TABLE drivers (
   deleted_at TIMESTAMPTZ
 );
 
-CREATE INDEX drivers_matchable_idx ON drivers (status, is_online);
+CREATE INDEX drivers_matchable_idx ON drivers (status, availability);
 
 CREATE INDEX drivers_active_idx ON drivers (id, deleted_at);
 
@@ -239,7 +264,7 @@ CREATE TABLE fare_settings (
 CREATE INDEX fare_settings_vehicle_type_valid_from_idx ON fare_settings (vehicle_type, valid_from);
 
 -- ============================================================ Bookings
--- One ride, from review to completion or cancellation. Status changes only on the server.
+-- One ride, from the draft to completion or cancellation. Status changes only on the server.
 CREATE TABLE bookings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid (),
   passenger_id UUID NOT NULL REFERENCES passengers (id),
@@ -247,7 +272,8 @@ CREATE TABLE bookings (
   vehicle_id UUID REFERENCES vehicles (id),
   vehicle_type vehicle_type NOT NULL,
   passenger_count SMALLINT NOT NULL,
-  match_method match_method NOT NULL,
+  match_method match_method, -- null until the passenger starts matching
+  match_last_result match_result, -- why the booking went back to draft; null otherwise
   status booking_status NOT NULL DEFAULT 'draft',
   pickup_place_id VARCHAR(255),
   pickup_point_label VARCHAR(150),
@@ -266,7 +292,8 @@ CREATE TABLE bookings (
   fare_time BIGINT NOT NULL,
   booking_fee BIGINT NOT NULL,
   fare_total BIGINT NOT NULL,
-  reserved_until TIMESTAMPTZ,
+  driver_accepted_at TIMESTAMPTZ,
+  payment_due_by TIMESTAMPTZ, -- 3 min after the driver accepted
   expires_at TIMESTAMPTZ,
   paid_at TIMESTAMPTZ,
   assigned_at TIMESTAMPTZ,
@@ -297,7 +324,34 @@ CREATE INDEX bookings_vehicle_id_idx ON bookings (vehicle_id);
 -- FK index (addition)
 CREATE INDEX bookings_fare_setting_id_idx ON bookings (fare_setting_id);
 
--- FK index (addition)
+-- One row per offer of a booking to a driver. A driver has 60 s to accept or reject.
+CREATE TABLE ride_offers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid (),
+  booking_id UUID NOT NULL REFERENCES bookings (id),
+  driver_id UUID NOT NULL REFERENCES drivers (id),
+  status offer_status NOT NULL DEFAULT 'pending',
+  eta_to_pickup_min SMALLINT, -- ETA shown on the offer screen
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT now (),
+  expires_at TIMESTAMPTZ NOT NULL, -- sent_at + 60 s
+  answered_at TIMESTAMPTZ, -- set on accept or reject
+  reject_reason VARCHAR(100), -- optional reason given by the driver
+  withdraw_reason VARCHAR(30) -- passenger_cancelled or booking_expired
+);
+
+-- A driver is never offered the same booking twice.
+CREATE UNIQUE INDEX ride_offers_once_per_driver_idx ON ride_offers (booking_id, driver_id);
+
+CREATE INDEX ride_offers_driver_pending_idx ON ride_offers (driver_id, status);
+
+-- Partial unique indexes (addition): at most one pending offer per booking and per driver.
+CREATE UNIQUE INDEX ride_offers_pending_booking_idx ON ride_offers (booking_id)
+WHERE
+  status = 'pending';
+
+CREATE UNIQUE INDEX ride_offers_pending_driver_idx ON ride_offers (driver_id)
+WHERE
+  status = 'pending';
+
 -- Append-only status history.
 CREATE TABLE booking_events (
   id BIGSERIAL PRIMARY KEY,

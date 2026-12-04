@@ -5,40 +5,97 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+
+	"github.com/joho/godotenv"
+
+	"ryde-service/internal/security"
 )
 
+// DotEnvFile is the local settings file read at startup, relative to the working directory.
+const DotEnvFile = ".env"
+
 const (
-	envPort        = "PORT"
-	envDatabaseURL = "DATABASE_URL"
-	envGinMode     = "GIN_MODE"
+	envPort              = "PORT"
+	envDatabaseURL       = "DATABASE_URL"
+	envGinMode           = "GIN_MODE"
+	envJWTSecret         = "JWT_SECRET"
+	envDataEncryptionKey = "DATA_ENCRYPTION_KEY"
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
+	releaseGinMode = "release" // gin.ReleaseMode; production must set GIN_MODE to this
 )
 
-// ErrMissingDatabaseURL is returned when DATABASE_URL is not set.
-var ErrMissingDatabaseURL = errors.New("config: " + envDatabaseURL + " is required")
+// Configuration errors, returned by Load and LoadDotEnv so the service fails fast at startup.
+var (
+	// ErrDotEnvSyntax replaces the parser's own error, which can quote file content (secrets) verbatim.
+	ErrDotEnvSyntax       = errors.New("config: settings file has invalid syntax (expected KEY=value lines)")
+	ErrMissingDatabaseURL = errors.New("config: " + envDatabaseURL + " is required")
+	ErrWeakJWTSecret      = fmt.Errorf("config: %s is required and must have at least %d characters", envJWTSecret, security.MinJWTSecretLength)
+	ErrBadEncryptionKey   = fmt.Errorf("config: %s is required: base64 of exactly %d random bytes", envDataEncryptionKey, security.AES256KeyLen)
+)
 
 // Config holds every setting the service needs at startup.
 type Config struct {
-	Port        string
-	DatabaseURL string
-	GinMode     string
+	Port              string
+	DatabaseURL       string
+	GinMode           string
+	JWTSecret         []byte // HMAC key for access, setup and MFA tokens
+	DataEncryptionKey []byte // AES-256 key for the (enc) columns: totp_secret, licence_number
+}
+
+// DotEnvAllowed reports whether a settings file may be loaded: everywhere except release mode.
+// It reads GIN_MODE from the real environment, before any file is loaded, so a file cannot switch it.
+// This stops a stray .env next to a production binary from silently supplying secrets.
+func DotEnvAllowed() bool {
+	return os.Getenv(envGinMode) != releaseGinMode
+}
+
+// LoadDotEnv copies the KEY=value lines of the file at path into the environment, for local development.
+// godotenv expands $VAR in unquoted and double-quoted values; single-quote a value that contains $.
+// A variable that is already set, even to an empty string, is kept: real environment variables always win.
+// It reports whether a file was loaded. A missing file is not an error (deployments set real variables
+// and have no file); a file that exists but cannot be read or parsed is.
+func LoadDotEnv(path string) (bool, error) {
+	err := godotenv.Load(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return false, fmt.Errorf("config: read %s: %w", path, err) // an OS error, no file content
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %s", ErrDotEnvSyntax, path) // never wrap the parser's error
+	}
+	return true, nil
 }
 
 // Load reads the configuration from the environment and applies defaults.
-// It fails fast when a required value is missing.
+// It fails fast when a required value is missing or too weak.
 func Load() (Config, error) {
 	cfg := Config{
 		Port:        getEnv(envPort, defaultPort),
 		DatabaseURL: os.Getenv(envDatabaseURL),
 		GinMode:     getEnv(envGinMode, defaultGinMode),
+		JWTSecret:   []byte(os.Getenv(envJWTSecret)),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, ErrMissingDatabaseURL
 	}
+	if len(cfg.JWTSecret) < security.MinJWTSecretLength {
+		return Config{}, ErrWeakJWTSecret
+	}
+	key, err := base64.StdEncoding.DecodeString(os.Getenv(envDataEncryptionKey))
+	if err != nil || len(key) != security.AES256KeyLen {
+		return Config{}, ErrBadEncryptionKey
+	}
+	cfg.DataEncryptionKey = key
 	return cfg, nil
 }
 

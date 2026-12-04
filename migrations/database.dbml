@@ -20,20 +20,44 @@ Enum vehicle_type {
   motorbike
 }
 
+Enum driver_availability {
+  offline          [note: 'Not receiving offers']
+  available        [note: 'Online and idle; can be listed as nearby and receive an offer']
+  offered          [note: 'One pending offer, 60 s to answer; gets no other offers']
+  awaiting_payment [note: 'Accepted an offer; passenger has 3 min to pay']
+  on_booking       [note: 'Assigned (paid) booking, from driving to the pickup until the trip ends']
+}
+
 Enum match_method {
-  automatic [note: 'System searches and reserves the nearest driver before payment; driver is notified only after payment']
-  manual    [note: 'Passenger picks a nearby driver before payment; driver is notified only after payment']
+  automatic [note: 'System offers the booking to one eligible driver at a time, shortest ETA first, 60 s each']
+  manual    [note: 'Passenger picks a nearby driver; the offer goes to that driver only']
+}
+
+Enum match_result {
+  driver_rejected    [note: 'Manual: the picked driver rejected the offer']
+  driver_no_response [note: 'Manual: the picked driver did not answer within 60 s']
+  driver_cancelled   [note: 'Manual: the driver accepted, then cancelled before payment']
+  payment_timeout    [note: 'The driver accepted but the passenger did not pay within 3 min']
+}
+
+Enum offer_status {
+  pending   [note: 'Sent to the driver, waiting for an answer']
+  accepted
+  rejected
+  expired   [note: 'No answer within 60 s']
+  withdrawn [note: 'Passenger cancelled or the booking expired before the driver answered']
 }
 
 Enum booking_status {
-  draft     [note: 'Fare fixed on the review screen, not yet paid']
-  paid      [note: 'Verified gateway webhook received']
-  assigned
+  draft           [note: 'Route and fare fixed; no driver yet. Also the state after a manual rejection or a payment timeout']
+  offering        [note: 'Offer sent to a driver, waiting for an answer (60 s per driver)']
+  driver_accepted [note: 'A driver accepted; passenger has 3 min to pay']
+  assigned        [note: 'Payment confirmed by a verified gateway webhook; driver notified']
   arrived   [note: 'Driver marked arrived within 100 m of the pickup point']
   in_trip
   completed
-  expired   [note: 'Unpaid after 15 min, nothing charged']
-  no_driver [note: 'Search found no driver before payment (no charge), or the reserved driver dropped out after payment (full refund)']
+  expired   [note: 'Unpaid 15 min after creation, nothing charged']
+  no_driver [note: 'No driver accepted before payment (no charge), or re-matching after payment failed (full refund)']
   cancelled
 }
 
@@ -89,6 +113,8 @@ Table passengers {
   password_hash           varchar(255) [not null, note: 'Argon2id encoded hash with per-password salt and parameters (SR-01)']
   totp_secret             varchar(255) [note: '(enc) Google Authenticator seed. Null until setup starts (FR-AUTH-03)']
   totp_enabled_at         timestamptz  [note: 'Set when the first authenticator code is confirmed; account unusable while null']
+  totp_failed_attempts    smallint     [not null, default: 0, note: 'Wrong codes while confirming setup; 5 means start setup again']
+  totp_last_used_step     bigint       [note: 'Time step (unix/30) of the last accepted code; a code of this step or older is a replay']
   biometric_public_key    varchar(512) [note: 'EC P-256 public key from Android Keystore; null until biometric login is turned on (FR-AUTH-09). One phone per user']
   biometric_registered_at timestamptz
   device_id               varchar(120) [note: 'Device that registered the biometric key']
@@ -119,16 +145,19 @@ Table drivers {
   password_hash           varchar(255)  [not null, note: 'Argon2id encoded hash (SR-01)']
   totp_secret             varchar(255)  [note: '(enc) Google Authenticator seed. Null until setup starts']
   totp_enabled_at         timestamptz   [note: 'Driver is ACTIVE once this is set (FR-DRV-04)']
+  totp_failed_attempts    smallint      [not null, default: 0]
+  totp_last_used_step     bigint
   biometric_public_key    varchar(512)  [note: 'EC P-256 public key from Android Keystore; null until biometric login is turned on (FR-AUTH-09). One phone per driver']
   biometric_registered_at timestamptz
   device_id               varchar(120)
   licence_number          varchar(255)  [not null, note: '(enc) Driving licence number']
-  status                  driver_status [not null, default: 'active', note: 'Suspension is set directly in the database']
+  status                  driver_status [not null, default: 'active', note: 'Account status. Suspension is set directly in the database. Not the offer state: see availability']
   payout_account_ref      varchar(100)  [note: 'Gateway reference to the bank or e-wallet account; no account number stored (FR-DRV-03)']
-  is_online               boolean       [not null, default: false]
+  availability            driver_availability [not null, default: 'offline', note: 'Offer state machine; API field driver_status (FR-AVL-05)']
+  availability_changed_at timestamptz   [note: 'When the driver entered the current availability']
   last_lat                numeric(9,6)  [note: 'Last known position; live matching uses the Redis geo index']
   last_lng                numeric(9,6)
-  last_seen_at            timestamptz   [note: 'Driver set offline after 2 min without an update (FR-AVL-03)']
+  last_seen_at            timestamptz   [note: 'Driver in available or offered set offline after 2 min without an update (FR-AVL-03)']
   rating_avg              numeric(3,2)
   rating_count            integer       [not null, default: 0]
   failed_login_count      smallint      [not null, default: 0]
@@ -141,7 +170,7 @@ Table drivers {
   deleted_at              timestamptz
 
   indexes {
-    (status, is_online) [name: 'drivers_matchable_idx']
+    (status, availability) [name: 'drivers_matchable_idx']
     (id, deleted_at)    [name: 'drivers_active_idx']
   }
 
@@ -230,11 +259,12 @@ Table password_reset_codes {
 Table bookings {
   id                 uuid           [pk, default: `gen_random_uuid()`]
   passenger_id       uuid           [not null]
-  driver_id          uuid           [note: 'Reserved driver while status is draft (both modes); counts as matched only from status assigned, after payment']
+  driver_id          uuid           [note: 'Set when a driver accepts (driver_accepted); cleared if the booking goes back to draft or offering']
   vehicle_id         uuid           [note: 'Snapshot of the vehicle used']
   vehicle_type       vehicle_type   [not null]
   passenger_count    smallint       [not null]
-  match_method       match_method   [not null]
+  match_method       match_method   [note: 'Null until the passenger starts matching']
+  match_last_result  match_result   [note: 'Why the booking went back to draft; null otherwise']
   status             booking_status [not null, default: 'draft']
 
   pickup_place_id    varchar(255)   [note: 'Google place ID of the pickup place (may be stored permanently)']
@@ -256,7 +286,8 @@ Table bookings {
   booking_fee        bigint         [not null]
   fare_total         bigint         [not null, note: 'Final fare charged up front (FR-FARE-02)']
 
-  reserved_until     timestamptz    [note: 'Both modes: reserved driver held for 3 min during review and checkout (FR-MT-06)']
+  driver_accepted_at timestamptz
+  payment_due_by     timestamptz    [note: '3 min after the driver accepted (FR-MT-06)']
   expires_at         timestamptz    [note: 'Unpaid booking expires 15 min after creation (FR-PAY-04)']
   paid_at            timestamptz
   assigned_at        timestamptz
@@ -273,7 +304,30 @@ Table bookings {
     status
   }
 
-  Note: 'One ride, from review to completion or cancellation. Status changes only on the server.'
+  Note: 'One ride, from the draft to completion or cancellation. Status changes only on the server.'
+}
+
+Table ride_offers {
+  id                uuid         [pk, default: `gen_random_uuid()`]
+  booking_id        uuid         [not null]
+  driver_id         uuid         [not null]
+  status            offer_status [not null, default: 'pending']
+  eta_to_pickup_min smallint     [note: 'ETA shown on the offer screen']
+  sent_at           timestamptz  [not null, default: `now()`]
+  expires_at        timestamptz  [not null, note: 'sent_at + 60 s (FR-MT-10)']
+  answered_at       timestamptz  [note: 'Set on accept or reject']
+  reject_reason     varchar(100) [note: 'Optional reason given by the driver']
+  withdraw_reason   varchar(30)  [note: 'passenger_cancelled or booking_expired']
+
+  indexes {
+    (booking_id, driver_id) [unique, name: 'ride_offers_once_per_driver_idx', note: 'A driver is never offered the same booking twice']
+    (driver_id, status)     [name: 'ride_offers_driver_pending_idx']
+  }
+
+  Note: '''
+  One row per offer of a booking to a driver. At most one pending offer per booking and per driver:
+  enforce with partial unique indexes on (booking_id) and (driver_id) WHERE status = 'pending'.
+  '''
 }
 
 Table booking_events {
@@ -451,6 +505,8 @@ Ref: bookings.driver_id > drivers.id
 Ref: bookings.vehicle_id > vehicles.id
 Ref: bookings.fare_setting_id > fare_settings.id
 
+Ref: ride_offers.booking_id > bookings.id
+Ref: ride_offers.driver_id > drivers.id
 Ref: booking_events.booking_id > bookings.id
 Ref: trip_locations.booking_id > bookings.id
 Ref: cancellations.booking_id > bookings.id
