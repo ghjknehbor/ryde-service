@@ -8,6 +8,18 @@ const (
 	MaxMotorbikeSeats = 1
 )
 
+// MaxSeats returns the passenger seat limit of a vehicle type, and false for an unknown type.
+// Vehicle registration and booking both check against it.
+func MaxSeats(vehicleType VehicleType) (int, bool) {
+	switch vehicleType {
+	case VehicleTypeCar:
+		return MaxCarSeats, true
+	case VehicleTypeMotorbike:
+		return MaxMotorbikeSeats, true
+	}
+	return 0, false
+}
+
 // Driver is a driver account (table drivers).
 // The login columns (TOTP, lockout, biometric) are read through AuthAccount, not mapped here.
 type Driver struct {

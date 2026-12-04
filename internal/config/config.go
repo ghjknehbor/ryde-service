@@ -25,6 +25,7 @@ const (
 	envGinMode           = "GIN_MODE"
 	envJWTSecret         = "JWT_SECRET"
 	envDataEncryptionKey = "DATA_ENCRYPTION_KEY"
+	envGoogleMapsAPIKey  = "GOOGLE_MAPS_API_KEY"
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
@@ -38,6 +39,7 @@ var (
 	ErrMissingDatabaseURL = errors.New("config: " + envDatabaseURL + " is required")
 	ErrWeakJWTSecret      = fmt.Errorf("config: %s is required and must have at least %d characters", envJWTSecret, security.MinJWTSecretLength)
 	ErrBadEncryptionKey   = fmt.Errorf("config: %s is required: base64 of exactly %d random bytes", envDataEncryptionKey, security.AES256KeyLen)
+	ErrMissingMapsAPIKey  = errors.New("config: " + envGoogleMapsAPIKey + " is required")
 )
 
 // Config holds every setting the service needs at startup.
@@ -47,6 +49,7 @@ type Config struct {
 	GinMode           string
 	JWTSecret         []byte // HMAC key for access, setup and MFA tokens
 	DataEncryptionKey []byte // AES-256 key for the (enc) columns: totp_secret, licence_number
+	GoogleMapsAPIKey  string // Google Routes API key for booking routes; never logged
 }
 
 // DotEnvAllowed reports whether a settings file may be loaded: everywhere except release mode.
@@ -80,10 +83,11 @@ func LoadDotEnv(path string) (bool, error) {
 // It fails fast when a required value is missing or too weak.
 func Load() (Config, error) {
 	cfg := Config{
-		Port:        getEnv(envPort, defaultPort),
-		DatabaseURL: os.Getenv(envDatabaseURL),
-		GinMode:     getEnv(envGinMode, defaultGinMode),
-		JWTSecret:   []byte(os.Getenv(envJWTSecret)),
+		Port:             getEnv(envPort, defaultPort),
+		DatabaseURL:      os.Getenv(envDatabaseURL),
+		GinMode:          getEnv(envGinMode, defaultGinMode),
+		JWTSecret:        []byte(os.Getenv(envJWTSecret)),
+		GoogleMapsAPIKey: os.Getenv(envGoogleMapsAPIKey),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, ErrMissingDatabaseURL
@@ -96,6 +100,9 @@ func Load() (Config, error) {
 		return Config{}, ErrBadEncryptionKey
 	}
 	cfg.DataEncryptionKey = key
+	if cfg.GoogleMapsAPIKey == "" {
+		return Config{}, ErrMissingMapsAPIKey
+	}
 	return cfg, nil
 }
 

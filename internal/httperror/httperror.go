@@ -1,4 +1,7 @@
-package handler
+// Package httperror writes errors in the contract error envelope (the @ControllerAdvice of
+// Spring Boot): domain errors become their HTTP status and code, binding errors name the JSON
+// fields that failed, and unknown errors are hidden behind a generic 500.
+package httperror
 
 import (
 	"errors"
@@ -6,8 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/gin-gonic/gin"
@@ -36,19 +39,22 @@ const (
 	codeTooManyAttempts    = "TOO_MANY_ATTEMPTS"
 	codeTokenRevoked       = "TOKEN_REVOKED"
 	codeUnauthorized       = "UNAUTHORIZED"
+	codeBookingNotFound    = "BOOKING_NOT_FOUND"
+	codeInvalidStatus      = "INVALID_STATUS"
+	codeDriverUnavailable  = "DRIVER_UNAVAILABLE"
+	codeNoDriverAvailable  = "NO_DRIVER_AVAILABLE"
+	codeTooManyPassengers  = "TOO_MANY_PASSENGERS"
+	codeNoRoute            = "NO_ROUTE"
+	codeMapsUnavailable    = "MAPS_UNAVAILABLE"
+	codeActiveBooking      = "ACTIVE_BOOKING_EXISTS"
 	codeInternalError      = "INTERNAL_ERROR"
 
 	msgInternalError = "internal server error"
 	msgMalformedBody = "request body is not valid JSON or a field has the wrong type"
 
-	jsonTag          = "json"
-	jsonTagSkip      = "-"
-	wibZoneName      = "WIB"
-	wibOffsetFromUTC = 7 * time.Hour
+	jsonTag     = "json"
+	jsonTagSkip = "-"
 )
-
-// wib is Western Indonesia Time (+07:00); the contracts give times with this offset.
-var wib = time.FixedZone(wibZoneName, int(wibOffsetFromUTC/time.Second))
 
 // init makes Gin's validator report fields by their JSON names (vehicle.plate_number), so binding
 // errors speak the contract's language instead of exposing Go struct and field names.
@@ -73,8 +79,12 @@ type errorSpec struct {
 	code     string
 }
 
-// errorSpecs maps domain errors to responses, like @ControllerAdvice. Order does not matter:
-// every domain error matches at most one sentinel.
+// upstreamErrors wrap failures of other systems (network errors, upstream status codes). The
+// client gets only the sentinel's message; the full error goes to the log for operations.
+var upstreamErrors = []error{model.ErrMapsUnavailable}
+
+// errorSpecs maps domain errors to responses. Order does not matter: every domain error matches
+// at most one sentinel.
 var errorSpecs = []errorSpec{
 	{model.ErrInvalidInput, http.StatusBadRequest, codeValidationError},
 	{model.ErrWeakPassword, http.StatusBadRequest, codeWeakPassword},
@@ -92,18 +102,26 @@ var errorSpecs = []errorSpec{
 	{model.ErrTooManyAttempts, http.StatusTooManyRequests, codeTooManyAttempts},
 	{model.ErrTokenRevoked, http.StatusUnauthorized, codeTokenRevoked},
 	{model.ErrUnauthorized, http.StatusUnauthorized, codeUnauthorized},
+	{model.ErrBookingNotFound, http.StatusNotFound, codeBookingNotFound},
+	{model.ErrInvalidStatus, http.StatusConflict, codeInvalidStatus},
+	{model.ErrDriverUnavailable, http.StatusConflict, codeDriverUnavailable},
+	{model.ErrNoDriverAvailable, http.StatusConflict, codeNoDriverAvailable},
+	{model.ErrTooManyPassengers, http.StatusBadRequest, codeTooManyPassengers},
+	{model.ErrNoRoute, http.StatusUnprocessableEntity, codeNoRoute},
+	{model.ErrMapsUnavailable, http.StatusServiceUnavailable, codeMapsUnavailable},
+	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
 }
 
-// writeError writes err in the contract error envelope with its default status.
+// Write writes err in the contract error envelope with its default status and aborts the request.
 // Unknown errors are logged and hidden behind a generic 500 so internals never leak to clients.
-func writeError(c *gin.Context, err error) {
-	writeErrorWithStatus(c, err, 0)
+func Write(c *gin.Context, err error) {
+	WriteWithStatus(c, err, 0)
 }
 
-// writeErrorWithStatus is writeError with the status replaced when status is not 0.
+// WriteWithStatus is Write with the status replaced when status is not 0.
 // Used where a contract gives the same code a different status (INVALID_CODE is 400 during setup
 // but 401 at login).
-func writeErrorWithStatus(c *gin.Context, err error, status int) {
+func WriteWithStatus(c *gin.Context, err error, status int) {
 	for _, spec := range errorSpecs {
 		if !errors.Is(err, spec.sentinel) {
 			continue
@@ -111,7 +129,12 @@ func writeErrorWithStatus(c *gin.Context, err error, status int) {
 		if status == 0 {
 			status = spec.status
 		}
-		body := dto.ErrorBody{Code: spec.code, Message: err.Error()}
+		message := err.Error()
+		if slices.Contains(upstreamErrors, spec.sentinel) {
+			message = spec.sentinel.Error()
+			slog.WarnContext(c.Request.Context(), "request failed upstream", "path", c.FullPath(), "error", err)
+		}
+		body := dto.ErrorBody{Code: spec.code, Message: message}
 		addErrorDetails(&body, err)
 		c.AbortWithStatusJSON(status, dto.ErrorResponse{Error: body})
 		return
@@ -129,13 +152,14 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 	}
 	var locked *model.AccountLockedError
 	if errors.As(err, &locked) {
-		body.LockedUntil = locked.Until.In(wib).Format(time.RFC3339)
+		body.LockedUntil = dto.FormatTime(&locked.Until)
 	}
 }
 
-// writeBindingError answers a request body that failed JSON parsing or the binding tags.
-// The message names the JSON fields and rules that failed, never Go types or parser internals.
-func writeBindingError(c *gin.Context, err error) {
+// WriteBinding answers a request body that failed JSON parsing or the binding tags and aborts the
+// request. The message names the JSON fields and rules that failed, never Go types or parser
+// internals.
+func WriteBinding(c *gin.Context, err error) {
 	c.AbortWithStatusJSON(http.StatusBadRequest,
 		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: bindingErrorMessage(err)}})
 }

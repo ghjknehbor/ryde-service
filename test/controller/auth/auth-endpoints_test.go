@@ -1,4 +1,4 @@
-package handler_test
+package auth_test
 
 import (
 	"context"
@@ -8,35 +8,29 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ryde-service/internal/handler"
+	"ryde-service/internal/controller/auth"
 	"ryde-service/internal/model"
 	"ryde-service/internal/service"
+	ct "ryde-service/test/controller/controllertest"
 )
 
 const (
-	authPrefix  = apiPrefix + "/passenger/auth"
-	validAccess = "valid-access-token"
-	testUserID  = "p-1"
+	authPrefix  = ct.APIPrefix + "/passenger/auth"
 	refreshBody = `{"refresh_token":"rt_abc"}`
 	loginBody   = `{"identifier":"budi@example.com","password":"S3cure-pass!"}`
 	twoFABody   = `{"mfa_token":"mfa","code":"492039"}`
 	verifyBody  = `{"code":"492039"}`
 )
 
-// fakeAuth is a handler.AuthUseCase returning err from every call, or canned results.
+// fakeAuth is an auth.UseCase returning err from every call, or canned results. Access tokens
+// are checked by the shared ct.FakeAuthenticator.
 type fakeAuth struct {
+	ct.FakeAuthenticator
 	err           error
 	loggedOutUser *string
 }
 
 func (f fakeAuth) Role() model.Role { return model.RolePassenger }
-
-func (f fakeAuth) Authenticate(token string) (string, error) {
-	if token != validAccess {
-		return "", model.ErrUnauthorized
-	}
-	return testUserID, nil
-}
 
 func (f fakeAuth) StartTOTPSetup(context.Context, string) (service.TOTPSetup, error) {
 	return service.TOTPSetup{OTPAuthURI: "otpauth://totp/Ryde:budi", Secret: "JBSW"}, f.err
@@ -70,13 +64,12 @@ func (f fakeAuth) Logout(_ context.Context, userID, _ string) error {
 
 func (f fakeAuth) session() service.Session {
 	return service.Session{AccessToken: "at", RefreshToken: "rt_new", ExpiresIn: service.AccessTokenTTL,
-		Account: model.AuthAccount{ID: testUserID, FullName: "Budi Santoso"}}
+		Account: model.AuthAccount{ID: ct.TestUserID, FullName: "Budi Santoso"}}
 }
 
-func newAuthRouter(auth handler.AuthUseCase) *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	router := gin.New()
-	handler.NewAuthHandler(auth).RegisterRoutes(router.Group(authPrefix))
+func newAuthRouter(authUseCase auth.UseCase) *gin.Engine {
+	router := ct.NewRouter()
+	auth.NewEndpoints(authUseCase).RegisterRoutes(router.Group(authPrefix))
 	return router
 }
 
@@ -103,9 +96,9 @@ func TestAuthEndpoints_Success(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := doRequestWithToken(newAuthRouter(fakeAuth{}), http.MethodPost, authPrefix+tt.path, tt.body, tt.bearer)
+			rec := ct.DoRequestWithToken(newAuthRouter(fakeAuth{}), http.MethodPost, authPrefix+tt.path, tt.body, tt.bearer)
 
-			assertResponse(t, rec, tt.wantStatus, tt.wantBody)
+			ct.AssertResponse(t, rec, tt.wantStatus, tt.wantBody)
 		})
 	}
 }
@@ -151,9 +144,9 @@ func TestAuthEndpoints_ErrorEnvelope(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := doRequest(newAuthRouter(fakeAuth{err: tt.err}), http.MethodPost, authPrefix+tt.path, tt.body)
+			rec := ct.DoRequest(newAuthRouter(fakeAuth{err: tt.err}), http.MethodPost, authPrefix+tt.path, tt.body)
 
-			assertResponse(t, rec, tt.wantStatus, tt.wantBody)
+			ct.AssertResponse(t, rec, tt.wantStatus, tt.wantBody)
 		})
 	}
 }
@@ -162,20 +155,20 @@ func TestLogout(t *testing.T) {
 	var loggedOut string
 	router := newAuthRouter(fakeAuth{loggedOutUser: &loggedOut})
 
-	rec := doRequestWithToken(router, http.MethodPost, authPrefix+"/logout", refreshBody, validAccess)
+	rec := ct.DoRequestWithToken(router, http.MethodPost, authPrefix+"/logout", refreshBody, ct.ValidAccess)
 
-	assertResponse(t, rec, http.StatusNoContent, "")
-	if loggedOut != testUserID {
-		t.Errorf("Logout got user %q, want the user from the access token %q", loggedOut, testUserID)
+	ct.AssertResponse(t, rec, http.StatusNoContent, "")
+	if loggedOut != ct.TestUserID {
+		t.Errorf("Logout got user %q, want the user from the access token %q", loggedOut, ct.TestUserID)
 	}
 }
 
 func TestLogout_RequiresAccessToken(t *testing.T) {
 	for _, bearer := range []string{"", "forged-token"} {
 		t.Run("bearer="+bearer, func(t *testing.T) {
-			rec := doRequestWithToken(newAuthRouter(fakeAuth{}), http.MethodPost, authPrefix+"/logout", refreshBody, bearer)
+			rec := ct.DoRequestWithToken(newAuthRouter(fakeAuth{}), http.MethodPost, authPrefix+"/logout", refreshBody, bearer)
 
-			assertResponse(t, rec, http.StatusUnauthorized, `"code":"UNAUTHORIZED"`)
+			ct.AssertResponse(t, rec, http.StatusUnauthorized, `"code":"UNAUTHORIZED"`)
 		})
 	}
 }

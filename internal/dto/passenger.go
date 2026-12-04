@@ -1,5 +1,6 @@
 // Package dto holds the HTTP request and response shapes.
-// Only the handler layer uses it, so JSON and validation tags never leak into the domain model.
+// Only the HTTP layer (controller, httperror) uses it, so JSON and validation tags never leak into
+// the domain model. time.go formats times in WIB, as the contracts do.
 package dto
 
 import (

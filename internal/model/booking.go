@@ -44,6 +44,11 @@ type Booking struct {
 	UpdatedAt        time.Time
 }
 
+// Expired reports whether an unpaid booking has passed its expiry time at now.
+func (b Booking) Expired(now time.Time) bool {
+	return b.ExpiresAt != nil && !now.Before(*b.ExpiresAt)
+}
+
 // BookingEvent is one status change of a booking (table booking_events, append-only).
 type BookingEvent struct {
 	ID         int64

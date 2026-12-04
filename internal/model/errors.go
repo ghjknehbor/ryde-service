@@ -6,7 +6,7 @@ import (
 )
 
 // Domain errors. The repository returns them, the service passes them on,
-// and the handler maps them to HTTP status codes and the contract error codes
+// and httperror maps them to HTTP status codes and the contract error codes
 // (like @ControllerAdvice in Spring).
 // Callers compare with errors.Is, so wrapping them with fmt.Errorf("...: %w", err) is safe.
 var (
@@ -28,6 +28,15 @@ var (
 	ErrTooManyAttempts    = errors.New("too many wrong codes, start setup again")
 	ErrTokenRevoked       = errors.New("session ended, log in again")
 	ErrUnauthorized       = errors.New("access token missing or invalid")
+
+	ErrBookingNotFound     = errors.New("booking not found")
+	ErrInvalidStatus       = errors.New("the booking is not in a status that allows this")
+	ErrDriverUnavailable   = errors.New("this driver was just taken, please pick another one")
+	ErrNoDriverAvailable   = errors.New("no driver available nearby, please try again")
+	ErrTooManyPassengers   = errors.New("too many passengers for this vehicle type")
+	ErrNoRoute             = errors.New("no route found between pickup and destination")
+	ErrMapsUnavailable     = errors.New("maps service unavailable, please try again")
+	ErrActiveBookingExists = errors.New("you already have an active booking; finish or cancel it first")
 )
 
 // SetupRequiredError is returned by login when the password is right but the authenticator
