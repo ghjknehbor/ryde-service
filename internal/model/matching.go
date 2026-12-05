@@ -50,7 +50,11 @@ type NearbyDriver struct {
 
 // FirstName is the only part of the name shown to passengers.
 func (d NearbyDriver) FirstName() string {
-	first, _, _ := strings.Cut(strings.TrimSpace(d.FullName), " ")
+	return firstName(d.FullName)
+}
+
+func firstName(fullName string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(fullName), " ")
 	return first
 }
 

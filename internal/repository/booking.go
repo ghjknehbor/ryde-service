@@ -64,8 +64,12 @@ const (
 
 	// lockDriversClause makes a match claim its driver: drivers another transaction is offering
 	// right now are skipped instead of waited for.
-	lockDriversClause = ` FOR UPDATE OF d SKIP LOCKED`
+	lockDriversClause        = ` FOR UPDATE OF d SKIP LOCKED`
+	bookingForPassengerQuery = `SELECT ` + bookingColumns + ` FROM bookings WHERE id = $1 AND passenger_id = $2`
+	offerColumns             = `id, booking_id, driver_id, status, eta_to_pickup_min::int, sent_at, expires_at, answered_at, reject_reason, withdraw_reason`
 )
+
+var readSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // BookingRepository stores bookings, ride offers and their status history in PostgreSQL.
 // Lock order in every transaction: booking, then offer, then driver.
@@ -133,8 +137,7 @@ func (r *BookingRepository) CreateDraft(ctx context.Context, b model.Booking) (m
 // GetForPassenger returns the booking if it belongs to the passenger, otherwise
 // model.ErrBookingNotFound (also for an ID that is not a UUID).
 func (r *BookingRepository) GetForPassenger(ctx context.Context, bookingID, passengerID string) (model.Booking, error) {
-	const query = `SELECT ` + bookingColumns + ` FROM bookings WHERE id = $1 AND passenger_id = $2`
-	b, err := scanBooking(r.pool.QueryRow(ctx, query, bookingID, passengerID))
+	b, err := scanBooking(r.pool.QueryRow(ctx, bookingForPassengerQuery, bookingID, passengerID))
 	if isNotFound(err) {
 		return model.Booking{}, model.ErrBookingNotFound
 	}
@@ -208,6 +211,84 @@ func (r *BookingRepository) StartMatch(ctx context.Context, m model.MatchStart) 
 		return model.OfferPlaced{}, model.ErrNoDriverAvailable
 	}
 	return placed, nil
+}
+
+// GetBookingDetail returns the passenger's booking with its pending offer and its driver: the
+// accepted driver, or else the driver of the pending offer. It returns model.ErrBookingNotFound
+// when the booking does not exist or belongs to another passenger (also for an ID that is not a UUID).
+// It loads facts only; what the passenger may see is decided by the service.
+func (r *BookingRepository) GetBookingDetail(ctx context.Context, bookingID, passengerID string) (model.BookingDetail, error) {
+	var detail model.BookingDetail
+	err := pgx.BeginTxFunc(ctx, r.pool, readSnapshot, func(tx pgx.Tx) error {
+		booking, err := scanBooking(tx.QueryRow(ctx, bookingForPassengerQuery, bookingID, passengerID))
+		if isNotFound(err) {
+			return model.ErrBookingNotFound
+		}
+		if err != nil {
+			return err
+		}
+		detail.Booking = booking
+
+		if detail.PendingOffer, err = pendingOffer(ctx, tx, bookingID); err != nil {
+			return err
+		}
+
+		driverID := booking.DriverID
+		if driverID == nil && detail.PendingOffer != nil {
+			driverID = &detail.PendingOffer.DriverID
+		}
+		if driverID == nil {
+			return nil
+		}
+		detail.Driver, err = bookingDriver(ctx, tx, bookingID, *driverID)
+		return err
+	})
+	if errors.Is(err, model.ErrBookingNotFound) {
+		return model.BookingDetail{}, err
+	}
+	if err != nil {
+		return model.BookingDetail{}, fmt.Errorf("repository: get booking detail %s: %w", bookingID, err)
+	}
+	return detail, nil
+}
+
+// pendingOffer returns the booking's pending offer, or nil when none is pending.
+// ride_offers_pending_booking_idx guarantees at most one.
+func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.RideOffer, error) {
+	const query = `SELECT ` + offerColumns + ` FROM ride_offers WHERE booking_id = $1 AND status = 'pending'`
+	var o model.RideOffer
+	err := tx.QueryRow(ctx, query, bookingID).Scan(&o.ID, &o.BookingID, &o.DriverID, &o.Status, &o.ETAToPickupMin,
+		&o.SentAt, &o.ExpiresAt, &o.AnsweredAt, &o.RejectReason, &o.WithdrawReason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+// bookingDriver loads a driver with their vehicle and the ETA of their offer for this booking
+// (one offer per driver and booking, ride_offers_once_per_driver_idx).
+func bookingDriver(ctx context.Context, tx pgx.Tx, bookingID, driverID string) (*model.BookingDriver, error) {
+	const query = `
+				SELECT d.id, d.full_name, d.rating_avg::float8, d.profile_photo_url,
+						v.make, v.model, v.colour, v.plate_number, o.eta_to_pickup_min::int
+				FROM drivers d
+				JOIN vehicles v ON v.driver_id = d.id
+				LEFT JOIN ride_offers o ON o.booking_id = $1 AND o.driver_id = d.id
+				WHERE d.id = $2`
+	var d model.BookingDriver
+	err := tx.QueryRow(ctx, query, bookingID, driverID).Scan(&d.ID, &d.FullName, &d.RatingAvg, &d.ProfilePhotoURL,
+		&d.VehicleMake, &d.VehicleModel, &d.VehicleColour, &d.PlateNumber, &d.ETAMin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The booking points at a driver without a vehicle row: broken data, not a client error.
+		return nil, fmt.Errorf("driver %s of booking %s has no vehicle", driverID, bookingID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
 }
 
 // ExpireDueOffers expires up to limit pending offers whose 60 s ran out, one transaction each,

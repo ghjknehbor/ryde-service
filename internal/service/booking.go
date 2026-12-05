@@ -37,6 +37,7 @@ type BookingStore interface {
 	GetForPassenger(ctx context.Context, bookingID, passengerID string) (model.Booking, error)
 	NearbyDrivers(ctx context.Context, s model.DriverSearch) ([]model.NearbyDriver, error)
 	StartMatch(ctx context.Context, m model.MatchStart) (model.OfferPlaced, error)
+	GetBookingDetail(ctx context.Context, bookingID, passengerID string) (model.BookingDetail, error)
 }
 
 // RoutePlanner calculates the route between two points. maps.RoutesClient satisfies it.
@@ -211,6 +212,55 @@ func (s *BookingService) Match(ctx context.Context, passengerID, bookingID strin
 		Now:            now,
 		OfferExpiresAt: now.Add(OfferTTL),
 	})
+}
+
+func (s *BookingService) FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
+	if uuid.Validate(bookingID) != nil {
+		return model.BookingDetail{}, model.ErrBookingNotFound
+	}
+	detail, err := s.store.GetBookingDetail(ctx, bookingID, passengerID)
+	if err != nil {
+		return model.BookingDetail{}, err
+	}
+	return visibleToPassenger(detail), nil
+}
+func visibleToPassenger(d model.BookingDetail) model.BookingDetail {
+	if d.Driver == nil {
+		return d
+	}
+	if !showsDriver(d.Booking) {
+		d.Driver = nil
+		return d
+	}
+	if !showsPlate(d.Booking.Status) {
+		driver := *d.Driver // copy, so the store's value is not changed
+		driver.PlateNumber = nil
+		d.Driver = &driver
+	}
+	return d
+}
+
+// showsDriver: in offering, only the driver the passenger picked (manual); from driver_accepted
+// to completed, the accepted driver; otherwise nobody.
+func showsDriver(b model.Booking) bool {
+	switch b.Status {
+	case model.BookingStatusOffering:
+		return b.MatchMethod != nil && *b.MatchMethod == model.MatchMethodManual
+	case model.BookingStatusDriverAccepted, model.BookingStatusAssigned, model.BookingStatusArrived,
+		model.BookingStatusInTrip, model.BookingStatusCompleted:
+		return true
+	}
+	return false
+}
+
+// showsPlate: the plate number is shown from assigned on (contract: null until assigned).
+func showsPlate(status model.BookingStatus) bool {
+	switch status {
+	case model.BookingStatusAssigned, model.BookingStatusArrived, model.BookingStatusInTrip,
+		model.BookingStatusCompleted:
+		return true
+	}
+	return false
 }
 
 // draftOf returns the passenger's booking if it is a draft that has not expired. A booking ID

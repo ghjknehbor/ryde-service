@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	bookingsPath      = "/bookings"
-	nearbyDriversPath = "/:booking_id/nearby-drivers"
-	matchPath         = "/:booking_id/match"
-	bookingIDKey      = "booking_id"
+	bookingsPath       = "/bookings"
+	nearbyDriversPath  = "/:booking_id/nearby-drivers"
+	matchPath          = "/:booking_id/match"
+	currentBookingPath = "/:booking_id"
+	bookingIDKey       = "booking_id"
 )
 
 // BookingUseCase is what BookingController needs from the service layer.
@@ -25,6 +26,7 @@ type BookingUseCase interface {
 	CreateDraft(ctx context.Context, passengerID string, in service.CreateBookingInput) (service.DraftBooking, error)
 	NearbyDrivers(ctx context.Context, passengerID, bookingID string) (service.NearbyDrivers, error)
 	Match(ctx context.Context, passengerID, bookingID string, in service.MatchInput) (model.OfferPlaced, error)
+	FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error)
 }
 
 // BookingController serves api_contract/passenger/passenger_booking.yaml.
@@ -44,6 +46,7 @@ func (ctrl *BookingController) RegisterRoutes(rg *gin.RouterGroup) {
 	bookings.POST("", ctrl.create)
 	bookings.GET(nearbyDriversPath, ctrl.nearbyDrivers)
 	bookings.POST(matchPath, ctrl.match)
+	bookings.GET(currentBookingPath, ctrl.currentBooking)
 }
 
 // create handles POST /bookings (step 1, draft booking).
@@ -123,6 +126,80 @@ func (ctrl *BookingController) match(c *gin.Context) {
 		resp.OfferedDriver = &card
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+func (ctrl *BookingController) currentBooking(c *gin.Context) {
+	detail, err := ctrl.bookings.FetchCurrentBooking(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey))
+	if err != nil {
+		httperror.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, bookingDetailResponse(detail))
+}
+func bookingDetailResponse(d model.BookingDetail) dto.BookingDetailResponse {
+	b := d.Booking
+	matching := dto.MatchingResponse{
+		Method:     optionalString(b.MatchMethod),
+		LastResult: optionalString(b.MatchLastResult),
+	}
+	if d.PendingOffer != nil {
+		matching.OfferExpiresAt = dto.OptionalTime(&d.PendingOffer.ExpiresAt)
+	}
+	return dto.BookingDetailResponse{
+		BookingID:      b.ID,
+		Status:         string(b.Status),
+		Matching:       matching,
+		VehicleType:    string(b.VehicleType),
+		PassengerCount: b.PassengerCount,
+		Pickup: dto.PickupResponse{
+			PlaceID: b.PickupPlaceID, Label: b.PickupPointLabel, Lat: b.PickupLat, Lng: b.PickupLng, Note: b.PickupNote,
+		},
+		Destination: dto.DestinationResponse{PlaceID: b.DestPlaceID, Label: b.DestLabel, Lat: b.DestLat, Lng: b.DestLng},
+		Route:       dto.RouteResponse{DistanceKM: b.DistanceKM, DurationMin: b.DurationMin},
+		Fare: dto.FareResponse{
+			Base: b.FareBase, Distance: b.FareDistance, Time: b.FareTime, BookingFee: b.BookingFee, Total: b.FareTotal,
+		},
+		Driver:       bookingDriverResponse(d.Driver),
+		PaymentDueBy: dto.OptionalTime(b.PaymentDueBy),
+		Timestamps: dto.BookingTimestampsResponse{
+			CreatedAt:        dto.FormatTime(&b.CreatedAt),
+			DriverAcceptedAt: dto.OptionalTime(b.DriverAcceptedAt),
+			PaidAt:           dto.OptionalTime(b.PaidAt),
+			AssignedAt:       dto.OptionalTime(b.AssignedAt),
+			ArrivedAt:        dto.OptionalTime(b.ArrivedAt),
+			StartedAt:        dto.OptionalTime(b.StartedAt),
+			CompletedAt:      dto.OptionalTime(b.CompletedAt),
+			CancelledAt:      dto.OptionalTime(b.CancelledAt),
+		},
+	}
+}
+
+// bookingDriverResponse maps the driver; nil (not visible to the passenger) stays nil, i.e. JSON null.
+func bookingDriverResponse(d *model.BookingDriver) *dto.BookingDriverResponse {
+	if d == nil {
+		return nil
+	}
+	return &dto.BookingDriverResponse{
+		DriverID:        d.ID,
+		FirstName:       d.FirstName(),
+		Rating:          d.RatingAvg,
+		ProfilePhotoURL: d.ProfilePhotoURL,
+		ETAMin:          d.ETAMin,
+		Vehicle: dto.BookingVehicleResponse{
+			VehicleResponse: dto.VehicleResponse{Make: d.VehicleMake, Model: d.VehicleModel, Colour: d.VehicleColour},
+			PlateNumber:     d.PlateNumber,
+		},
+	}
+}
+
+// optionalString turns a nullable string enum (*model.MatchMethod, *model.MatchResult) into a
+// nullable JSON string.
+func optionalString[T ~string](v *T) *string {
+	if v == nil {
+		return nil
+	}
+	s := string(*v)
+	return &s
 }
 
 func driverCard(d model.NearbyDriver) dto.DriverCard {

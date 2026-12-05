@@ -42,6 +42,8 @@ type fakeBookings struct {
 	createIn    service.CreateBookingInput
 	matchIn     service.MatchInput
 	nearby      service.NearbyDrivers
+	bookingID   string              // the booking ID FetchCurrentBooking was asked for
+	detail      model.BookingDetail // returned by FetchCurrentBooking
 }
 
 func (f *fakeBookings) CreateDraft(_ context.Context, passengerID string, in service.CreateBookingInput) (service.DraftBooking, error) {
@@ -67,6 +69,11 @@ func (f *fakeBookings) Match(_ context.Context, passengerID, _ string, in servic
 		Offer:   model.RideOffer{ExpiresAt: offerExpiry},
 		Driver:  andi(),
 	}, f.err
+}
+
+func (f *fakeBookings) FetchCurrentBooking(_ context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
+	f.passengerID, f.bookingID = passengerID, bookingID
+	return f.detail, f.err
 }
 
 func andi() model.NearbyDriver {

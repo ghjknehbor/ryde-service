@@ -38,13 +38,15 @@ func (f *fakeRoutes) ComputeRoute(context.Context, model.LatLng, model.LatLng, m
 
 // fakeBookingStore is an in-memory service.BookingStore that records what it was asked.
 type fakeBookingStore struct {
-	booking    model.Booking
-	getErr     error
-	candidates []model.NearbyDriver
-	matchErr   error
-	created    *model.Booking
-	search     *model.DriverSearch
-	matchStart *model.MatchStart
+	booking     model.Booking
+	getErr      error
+	candidates  []model.NearbyDriver
+	matchErr    error
+	created     *model.Booking
+	search      *model.DriverSearch
+	matchStart  *model.MatchStart
+	detail      model.BookingDetail // returned by GetBookingDetail to its owner
+	detailCalls int                 // how often GetBookingDetail was called
 }
 
 func (f *fakeBookingStore) CurrentFareSetting(context.Context, model.VehicleType, time.Time) (model.FareSetting, error) {
@@ -81,6 +83,19 @@ func (f *fakeBookingStore) StartMatch(_ context.Context, m model.MatchStart) (mo
 	b.Status = model.BookingStatusOffering
 	b.MatchMethod = &m.Method
 	return model.OfferPlaced{Booking: b, Offer: model.RideOffer{ExpiresAt: m.OfferExpiresAt}}, nil
+}
+
+// GetBookingDetail returns f.detail to its owner and ErrBookingNotFound to anyone else, like the
+// repository. getErr fails it, as it fails GetForPassenger.
+func (f *fakeBookingStore) GetBookingDetail(_ context.Context, bookingID, passengerID string) (model.BookingDetail, error) {
+	f.detailCalls++
+	if f.getErr != nil {
+		return model.BookingDetail{}, f.getErr
+	}
+	if bookingID != f.detail.Booking.ID || passengerID != f.detail.Booking.PassengerID {
+		return model.BookingDetail{}, model.ErrBookingNotFound
+	}
+	return f.detail, nil
 }
 
 func draftBooking() model.Booking {

@@ -90,3 +90,25 @@ type Rating struct {
 	Comment   *string
 	CreatedAt time.Time
 }
+
+type BookingDetail struct {
+	Booking      Booking
+	PendingOffer *RideOffer
+	Driver       *BookingDriver
+}
+
+type BookingDriver struct {
+	ID              string
+	FullName        string
+	RatingAvg       *float64
+	ProfilePhotoURL *string
+	VehicleMake     string
+	VehicleModel    string
+	VehicleColour   string
+	PlateNumber     *string
+	ETAMin          *int
+}
+
+func (d BookingDriver) FirstName() string {
+	return firstName(d.FullName)
+}
