@@ -2,6 +2,8 @@ package passenger
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +20,7 @@ const (
 	nearbyDriversPath  = "/:booking_id/nearby-drivers"
 	matchPath          = "/:booking_id/match"
 	currentBookingPath = "/:booking_id"
+	cancelPath         = "/:booking_id/cancel"
 	bookingIDKey       = "booking_id"
 )
 
@@ -27,6 +30,7 @@ type BookingUseCase interface {
 	NearbyDrivers(ctx context.Context, passengerID, bookingID string) (service.NearbyDrivers, error)
 	Match(ctx context.Context, passengerID, bookingID string, in service.MatchInput) (model.OfferPlaced, error)
 	FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error)
+	Cancel(ctx context.Context, passengerID, bookingID string, reason *string) (model.CancelResult, error)
 }
 
 // BookingController serves api_contract/passenger/passenger_booking.yaml.
@@ -47,6 +51,7 @@ func (ctrl *BookingController) RegisterRoutes(rg *gin.RouterGroup) {
 	bookings.GET(nearbyDriversPath, ctrl.nearbyDrivers)
 	bookings.POST(matchPath, ctrl.match)
 	bookings.GET(currentBookingPath, ctrl.currentBooking)
+	bookings.POST(cancelPath, ctrl.cancel)
 }
 
 // create handles POST /bookings (step 1, draft booking).
@@ -136,6 +141,27 @@ func (ctrl *BookingController) currentBooking(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, bookingDetailResponse(detail))
 }
+
+// cancel handles POST /bookings/:booking_id/cancel. The body is optional: an empty body means no reason.
+func (ctrl *BookingController) cancel(c *gin.Context) {
+	var req dto.CancelBookingRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		httperror.WriteBinding(c, err)
+		return
+	}
+	result, err := ctrl.bookings.Cancel(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey), req.Reason)
+	if err != nil {
+		httperror.Write(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, dto.CancelBookingResponse{
+		BookingID: result.BookingID,
+		Status:    string(result.Status),
+		Fee:       result.Fee,
+		Refund:    result.Refund,
+	})
+}
+
 func bookingDetailResponse(d model.BookingDetail) dto.BookingDetailResponse {
 	b := d.Booking
 	matching := dto.MatchingResponse{

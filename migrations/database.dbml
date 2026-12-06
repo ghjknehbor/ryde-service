@@ -113,8 +113,6 @@ Table passengers {
   password_hash           varchar(255) [not null, note: 'Argon2id encoded hash with per-password salt and parameters (SR-01)']
   totp_secret             varchar(255) [note: '(enc) Google Authenticator seed. Null until setup starts (FR-AUTH-03)']
   totp_enabled_at         timestamptz  [note: 'Set when the first authenticator code is confirmed; account unusable while null']
-  totp_failed_attempts    smallint     [not null, default: 0, note: 'Wrong codes while confirming setup; 5 means start setup again']
-  totp_last_used_step     bigint       [note: 'Time step (unix/30) of the last accepted code; a code of this step or older is a replay']
   biometric_public_key    varchar(512) [note: 'EC P-256 public key from Android Keystore; null until biometric login is turned on (FR-AUTH-09). One phone per user']
   biometric_registered_at timestamptz
   device_id               varchar(120) [note: 'Device that registered the biometric key']
@@ -145,8 +143,6 @@ Table drivers {
   password_hash           varchar(255)  [not null, note: 'Argon2id encoded hash (SR-01)']
   totp_secret             varchar(255)  [note: '(enc) Google Authenticator seed. Null until setup starts']
   totp_enabled_at         timestamptz   [note: 'Driver is ACTIVE once this is set (FR-DRV-04)']
-  totp_failed_attempts    smallint      [not null, default: 0]
-  totp_last_used_step     bigint
   biometric_public_key    varchar(512)  [note: 'EC P-256 public key from Android Keystore; null until biometric login is turned on (FR-AUTH-09). One phone per driver']
   biometric_registered_at timestamptz
   device_id               varchar(120)
@@ -349,16 +345,22 @@ Table booking_events {
 Table trip_locations {
   id          bigserial    [pk]
   booking_id  uuid         [not null]
-  actor_type  actor_type   [not null]
+  actor_type  actor_type   [not null, note: 'driver: whole booking. passenger: only while assigned or arrived (pickup), if shared']
   lat         varchar(255) [not null, note: '(enc) GPS trace is encrypted at rest (SR-07)']
   lng         varchar(255) [not null, note: '(enc)']
+  accuracy_m  numeric(6,1) [note: 'Accuracy reported by the phone; sent by the passenger app']
   recorded_at timestamptz  [not null]
 
   indexes {
-    (booking_id, recorded_at)
+    (booking_id, actor_type, recorded_at) [name: 'trip_locations_trace_idx']
   }
 
-  Note: 'GPS trace of a trip. Deleted after 90 days (NFR-12).'
+  Note: '''
+  GPS trace of a booking. Driver points every 5 s; passenger points every 10 s while waiting
+  for pickup, and only when the passenger shares them. Passenger points can serve as evidence
+  in a no-show dispute. The latest point of each side is also kept in Redis for live reads.
+  Deleted after 90 days (NFR-12).
+  '''
 }
 
 Table cancellations {
@@ -444,7 +446,7 @@ Table refunds {
   id          uuid          [pk, default: `gen_random_uuid()`]
   payment_id  uuid          [not null]
   amount      bigint        [not null]
-  reason      varchar(50)   [not null, note: 'no_driver, passenger_cancel, driver_cancel']
+  reason      varchar(50)   [not null, note: 'no_driver, passenger_cancel, driver_cancel, booking_closed (payment arrived after the booking ended)']
   gateway_ref varchar(100)
   status      refund_status [not null, default: 'pending']
   created_at  timestamptz   [not null, default: `now()`]

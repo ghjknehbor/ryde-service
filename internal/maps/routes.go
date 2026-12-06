@@ -7,11 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"time"
 
+	"ryde-service/internal/httpclient"
 	"ryde-service/internal/model"
 )
 
@@ -22,13 +22,11 @@ const (
 	apiKeyHeader    = "X-Goog-Api-Key"
 	fieldMaskHeader = "X-Goog-FieldMask"
 	routeFieldMask  = "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline"
-	contentTypeJSON = "application/json"
 
 	travelModeDrive     = "DRIVE"
 	travelModeTwoWheels = "TWO_WHEELER"
 
-	requestTimeout   = 5 * time.Second
-	maxResponseBytes = 1 << 20 // a single route with polyline is far below this
+	requestTimeout = 5 * time.Second
 
 	metersPerKM      = 1000.0
 	secondsPerMinute = 60.0
@@ -50,12 +48,7 @@ func NewRoutesClient(apiKey, endpoint string, httpClient *http.Client) *RoutesCl
 	if endpoint == "" {
 		endpoint = DefaultRoutesEndpoint
 	}
-	client := http.Client{Timeout: requestTimeout}
-	if httpClient != nil {
-		client = *httpClient
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &RoutesClient{apiKey: apiKey, endpoint: endpoint, http: &client}
+	return &RoutesClient{apiKey: apiKey, endpoint: endpoint, http: httpclient.New(requestTimeout, httpClient)}
 }
 
 type latLng struct {
@@ -101,7 +94,7 @@ func (c *RoutesClient) ComputeRoute(ctx context.Context, origin, destination mod
 	if err != nil {
 		return model.Route{}, fmt.Errorf("maps: build route request: %w", err)
 	}
-	req.Header.Set("Content-Type", contentTypeJSON)
+	req.Header.Set("Content-Type", httpclient.ContentTypeJSON)
 	req.Header.Set(apiKeyHeader, c.apiKey)
 	req.Header.Set(fieldMaskHeader, routeFieldMask)
 
@@ -113,12 +106,12 @@ func (c *RoutesClient) ComputeRoute(ctx context.Context, origin, destination mod
 	if resp.StatusCode != http.StatusOK {
 		// The body can echo request details; only the status is kept. Draining it lets the
 		// connection be reused. A 3xx lands here too, since redirects are not followed.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		httpclient.Drain(resp.Body)
 		return model.Route{}, fmt.Errorf("%w: routes api answered %d", model.ErrMapsUnavailable, resp.StatusCode)
 	}
 
 	var decoded computeRoutesResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&decoded); err != nil {
+	if err := httpclient.DecodeJSON(resp.Body, &decoded); err != nil {
 		return model.Route{}, fmt.Errorf("%w: decode routes answer: %w", model.ErrMapsUnavailable, err)
 	}
 	if len(decoded.Routes) == 0 {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -30,6 +32,9 @@ const (
 	motorbikeSpeedKMH = 25.0
 )
 
+// passengerCancelReasons are the cancel_reason values a passenger may give; the others belong to drivers.
+var passengerCancelReasons = []model.CancelReason{model.CancelReasonPassengerChangedMind, model.CancelReasonUnsafeSituation}
+
 // BookingStore is what BookingService needs from the data layer. repository.BookingRepository satisfies it.
 type BookingStore interface {
 	CurrentFareSetting(ctx context.Context, vehicleType model.VehicleType, now time.Time) (model.FareSetting, error)
@@ -38,6 +43,7 @@ type BookingStore interface {
 	NearbyDrivers(ctx context.Context, s model.DriverSearch) ([]model.NearbyDriver, error)
 	StartMatch(ctx context.Context, m model.MatchStart) (model.OfferPlaced, error)
 	GetBookingDetail(ctx context.Context, bookingID, passengerID string) (model.BookingDetail, error)
+	Cancel(ctx context.Context, req model.CancelRequest) (model.CancelResult, error)
 }
 
 // RoutePlanner calculates the route between two points. maps.RoutesClient satisfies it.
@@ -215,8 +221,8 @@ func (s *BookingService) Match(ctx context.Context, passengerID, bookingID strin
 }
 
 func (s *BookingService) FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
-	if uuid.Validate(bookingID) != nil {
-		return model.BookingDetail{}, model.ErrBookingNotFound
+	if err := checkBookingID(bookingID); err != nil {
+		return model.BookingDetail{}, err
 	}
 	detail, err := s.store.GetBookingDetail(ctx, bookingID, passengerID)
 	if err != nil {
@@ -224,6 +230,42 @@ func (s *BookingService) FetchCurrentBooking(ctx context.Context, passengerID, b
 	}
 	return visibleToPassenger(detail), nil
 }
+
+// Cancel cancels the passenger's booking at any status before the trip starts. reason is optional:
+// missing or empty means passenger_changed_mind; a passenger may only give the reasons in
+// passengerCancelReasons. It returns model.ErrInvalidInput for another reason,
+// model.ErrBookingNotFound, model.ErrCannotCancelInTrip and model.ErrInvalidStatus.
+func (s *BookingService) Cancel(ctx context.Context, passengerID, bookingID string, reason *string) (model.CancelResult, error) {
+	if err := checkBookingID(bookingID); err != nil {
+		return model.CancelResult{}, err
+	}
+	cancelReason, err := passengerCancelReason(reason)
+	if err != nil {
+		return model.CancelResult{}, err
+	}
+	return s.store.Cancel(ctx, model.CancelRequest{
+		BookingID:   bookingID,
+		PassengerID: passengerID,
+		Reason:      cancelReason,
+		Now:         s.now(),
+	})
+}
+
+func passengerCancelReason(reason *string) (model.CancelReason, error) {
+	if reason == nil || *reason == "" {
+		return model.CancelReasonPassengerChangedMind, nil
+	}
+	r := model.CancelReason(*reason)
+	if !slices.Contains(passengerCancelReasons, r) {
+		allowed := make([]string, len(passengerCancelReasons))
+		for i, a := range passengerCancelReasons {
+			allowed[i] = string(a)
+		}
+		return "", fmt.Errorf("%w: reason must be one of %s", model.ErrInvalidInput, strings.Join(allowed, ", "))
+	}
+	return r, nil
+}
+
 func visibleToPassenger(d model.BookingDetail) model.BookingDetail {
 	if d.Driver == nil {
 		return d
@@ -267,8 +309,8 @@ func showsPlate(status model.BookingStatus) bool {
 // that is not a UUID cannot exist, so it is reported as not found without a query. An expired
 // draft is refused even while no job has set it to expired yet (README gap G-9).
 func (s *BookingService) draftOf(ctx context.Context, passengerID, bookingID string, now time.Time) (model.Booking, error) {
-	if uuid.Validate(bookingID) != nil {
-		return model.Booking{}, model.ErrBookingNotFound
+	if err := checkBookingID(bookingID); err != nil {
+		return model.Booking{}, err
 	}
 	booking, err := s.store.GetForPassenger(ctx, bookingID, passengerID)
 	if err != nil {
@@ -278,6 +320,15 @@ func (s *BookingService) draftOf(ctx context.Context, passengerID, bookingID str
 		return model.Booking{}, model.ErrInvalidStatus
 	}
 	return booking, nil
+}
+
+// checkBookingID reports a booking ID that is not a UUID as model.ErrBookingNotFound: such a booking
+// cannot exist, so the store is not asked.
+func checkBookingID(bookingID string) error {
+	if uuid.Validate(bookingID) != nil {
+		return model.ErrBookingNotFound
+	}
+	return nil
 }
 
 // DriverSearchFor is the eligibility search for a booking at now, up to MaxSearchRadiusKM.

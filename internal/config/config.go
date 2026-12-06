@@ -26,10 +26,17 @@ const (
 	envJWTSecret         = "JWT_SECRET"
 	envDataEncryptionKey = "DATA_ENCRYPTION_KEY"
 	envGoogleMapsAPIKey  = "GOOGLE_MAPS_API_KEY"
+	envMidtransServerKey = "MIDTRANS_SERVER_KEY"
+	envMidtransSigKey    = "MIDTRANS_SIGNATURE_SECRET_KEY"
+	envMidtransEnv       = "MIDTRANS_ENVIRONMENT"
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
 	releaseGinMode = "release" // gin.ReleaseMode; production must set GIN_MODE to this
+
+	// MIDTRANS_ENVIRONMENT values.
+	midtransSandbox    = "sandbox"
+	midtransProduction = "production"
 )
 
 // Configuration errors, returned by Load and LoadDotEnv so the service fails fast at startup.
@@ -40,6 +47,8 @@ var (
 	ErrWeakJWTSecret      = fmt.Errorf("config: %s is required and must have at least %d characters", envJWTSecret, security.MinJWTSecretLength)
 	ErrBadEncryptionKey   = fmt.Errorf("config: %s is required: base64 of exactly %d random bytes", envDataEncryptionKey, security.AES256KeyLen)
 	ErrMissingMapsAPIKey  = errors.New("config: " + envGoogleMapsAPIKey + " is required")
+	ErrMissingMidtransKey = errors.New("config: " + envMidtransServerKey + " and " + envMidtransSigKey + " are required")
+	ErrBadMidtransEnv     = errors.New("config: " + envMidtransEnv + " must be " + midtransSandbox + " or " + midtransProduction)
 )
 
 // Config holds every setting the service needs at startup.
@@ -50,6 +59,10 @@ type Config struct {
 	JWTSecret         []byte // HMAC key for access, setup and MFA tokens
 	DataEncryptionKey []byte // AES-256 key for the (enc) columns: totp_secret, licence_number
 	GoogleMapsAPIKey  string // Google Routes API key for booking routes; never logged
+
+	MidtransServerKey          string // Midtrans API key (Snap, refunds); never logged
+	MidtransSignatureSecretKey string // checks the signature of Midtrans notifications; never logged
+	MidtransProduction         bool   // false: the Midtrans sandbox
 }
 
 // DotEnvAllowed reports whether a settings file may be loaded: everywhere except release mode.
@@ -88,6 +101,9 @@ func Load() (Config, error) {
 		GinMode:          getEnv(envGinMode, defaultGinMode),
 		JWTSecret:        []byte(os.Getenv(envJWTSecret)),
 		GoogleMapsAPIKey: os.Getenv(envGoogleMapsAPIKey),
+
+		MidtransServerKey:          os.Getenv(envMidtransServerKey),
+		MidtransSignatureSecretKey: os.Getenv(envMidtransSigKey),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, ErrMissingDatabaseURL
@@ -102,6 +118,16 @@ func Load() (Config, error) {
 	cfg.DataEncryptionKey = key
 	if cfg.GoogleMapsAPIKey == "" {
 		return Config{}, ErrMissingMapsAPIKey
+	}
+	if cfg.MidtransServerKey == "" || cfg.MidtransSignatureSecretKey == "" {
+		return Config{}, ErrMissingMidtransKey
+	}
+	switch getEnv(envMidtransEnv, midtransSandbox) {
+	case midtransSandbox:
+	case midtransProduction:
+		cfg.MidtransProduction = true
+	default:
+		return Config{}, ErrBadMidtransEnv
 	}
 	return cfg, nil
 }

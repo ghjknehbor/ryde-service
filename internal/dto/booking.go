@@ -33,6 +33,12 @@ type MatchRequest struct {
 	DriverID *string `json:"driver_id" binding:"required_if=Mode manual,omitempty,uuid"`
 }
 
+// CancelBookingRequest is the optional body of POST /api/v1/bookings/{booking_id}/cancel.
+// The reason is checked against the passenger's allowed reasons in the service.
+type CancelBookingRequest struct {
+	Reason *string `json:"reason" binding:"omitempty,max=50"`
+}
+
 // CreateBookingResponse is the 201 body of POST /api/v1/bookings.
 type CreateBookingResponse struct {
 	BookingID      string        `json:"booking_id"`
@@ -160,4 +166,12 @@ type BookingTimestampsResponse struct {
 	StartedAt        *string `json:"started_at"`
 	CompletedAt      *string `json:"completed_at"`
 	CancelledAt      *string `json:"cancelled_at"`
+}
+
+// CancelBookingResponse is the 200 body of POST /api/v1/bookings/{booking_id}/cancel, amounts in IDR.
+type CancelBookingResponse struct {
+	BookingID string `json:"booking_id"`
+	Status    string `json:"status"`
+	Fee       int64  `json:"fee"`
+	Refund    int64  `json:"refund"`
 }

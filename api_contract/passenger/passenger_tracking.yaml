@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
   title: Ryde – Passenger Tracking API
-  version: 3.0.0
+  version: 3.1.0
   description: |
-    Driver tracking for the Passenger App (booking steps "Track driver", "Trip in progress",
-    "Trip finished").
+    Driver tracking and passenger location sharing for the Passenger App (booking steps
+    "Track driver", "Trip in progress", "Trip finished").
 
     **Status sequence seen through tracking:**
     1. `assigned` — driver approaching; `eta_min` counts down to the pickup point.
@@ -19,11 +19,20 @@ info:
 
     The plate number is shown from now on.
 
+    **Passenger location sharing (pickup only):**
+    While the booking is `assigned` or `arrived`, the app sends the passenger's position with
+    `POST /bookings/{booking_id}/passenger-location` every 10 s, so the driver can find the
+    passenger at the pickup point. Sharing stops when the trip starts (`in_trip`), and on
+    cancellation or completion. If the passenger denies the phone's location permission, the
+    app sends nothing and the ride works as before; the driver sees "location not shared".
+    Points are stored with the trip's GPS trace (encrypted, deleted after 90 days) and can be
+    used as evidence in a no-show dispute.
+
     Base path prefix: /api/v1
 
 tags:
   - name: Passenger Tracking
-    description: Driver position, ETA and booking status during the ride.
+    description: Driver position, ETA and booking status during the ride; passenger location while waiting.
 
 paths:
   # ── Tracking ─────────────────────────────────────────────────────────────
@@ -65,6 +74,63 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  # ── Passenger Location (pickup only) ─────────────────────────────────────
+  /api/v1/bookings/{booking_id}/passenger-location:
+    post:
+      tags: [Passenger Tracking]
+      summary: Send the passenger's position while waiting for pickup (every 10 s)
+      description: |
+        Sends the passenger's position every 10 seconds while the booking is `assigned` or
+        `arrived`. The driver sees it via `GET /bookings/{booking_id}/passenger-location`
+        (Driver Trip API). At most one update per 5 s is accepted; a jump faster than 200 km/h
+        is ignored. Sending is optional: no permission, no updates.
+      security:
+        - AccessToken: []
+      parameters:
+        - name: booking_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Booking ID. Must belong to the caller, otherwise `404 BOOKING_NOT_FOUND`.
+          example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PassengerLocationRequestDto"
+      responses:
+        "204":
+          description: Position accepted. No body.
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: |
+            `LOCATION_SHARING_CLOSED` – booking is not `assigned` or `arrived` (trip started,
+            finished or cancelled); stop sending.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`IMPLAUSIBLE_LOCATION` – jump faster than 200 km/h; the point is ignored."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: "`TOO_MANY_REQUESTS` – more than one update per 5 s."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     AccessToken:
@@ -74,6 +140,27 @@ components:
       description: Access token (exp = 15 min). The role is read from the token.
 
   schemas:
+    # ── Requests ─────────────────────────────────────────────────────────
+    PassengerLocationRequestDto:
+      type: object
+      required: [lat, lng, recorded_at]
+      properties:
+        lat:
+          type: number
+          example: -6.30461
+        lng:
+          type: number
+          example: 106.64389
+        accuracy_m:
+          type: number
+          description: Horizontal accuracy reported by the phone, in metres.
+          example: 12
+        recorded_at:
+          type: string
+          format: date-time
+          description: When the phone recorded the position.
+          example: "2026-11-30T16:08:40+07:00"
+
     # ── Responses ────────────────────────────────────────────────────────
     TrackingResponseDto:
       type: object

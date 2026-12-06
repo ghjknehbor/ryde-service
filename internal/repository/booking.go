@@ -28,6 +28,9 @@ const (
 
 	numericOutOfRangeCode = "22003" // e.g. a route too long for bookings.distance_km
 
+	// ride_offers.withdraw_reason values.
+	withdrawPassengerCancelled = "passenger_cancelled"
+
 	earthRadiusKM  = 6371.0 // mean earth radius, for the haversine distance
 	minutesPerHour = 60.0
 
@@ -66,13 +69,14 @@ const (
 	// right now are skipped instead of waited for.
 	lockDriversClause        = ` FOR UPDATE OF d SKIP LOCKED`
 	bookingForPassengerQuery = `SELECT ` + bookingColumns + ` FROM bookings WHERE id = $1 AND passenger_id = $2`
+	bookingByIDQuery         = `SELECT ` + bookingColumns + ` FROM bookings WHERE id = $1`
 	offerColumns             = `id, booking_id, driver_id, status, eta_to_pickup_min::int, sent_at, expires_at, answered_at, reject_reason, withdraw_reason`
 )
 
 var readSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // BookingRepository stores bookings, ride offers and their status history in PostgreSQL.
-// Lock order in every transaction: booking, then offer, then driver.
+// Lock order in every transaction: booking, then offer, then driver, then payment.
 type BookingRepository struct {
 	pool *pgxpool.Pool
 }
@@ -252,6 +256,107 @@ func (r *BookingRepository) GetBookingDetail(ctx context.Context, bookingID, pas
 	return detail, nil
 }
 
+// Cancel cancels the passenger's booking in one transaction: it withdraws a pending offer, releases
+// the driver, records the cancellation with its fee and, when money was paid, a pending refund for
+// the refund worker. It returns model.ErrBookingNotFound, model.ErrCannotCancelInTrip once the trip
+// has started, and model.ErrInvalidStatus for a booking that already ended.
+func (r *BookingRepository) Cancel(ctx context.Context, req model.CancelRequest) (model.CancelResult, error) {
+	var result model.CancelResult
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		booking, err := lockBooking(ctx, tx, req.BookingID, req.PassengerID)
+		if err != nil {
+			return err
+		}
+		if err := model.CheckCancellable(booking.Status); err != nil {
+			return err
+		}
+		if err := withdrawPendingOffer(ctx, tx, booking.ID, withdrawPassengerCancelled, req.Now); err != nil {
+			return err
+		}
+		if booking.DriverID != nil {
+			if err := releaseDriver(ctx, tx, *booking.DriverID, req.Now,
+				model.DriverAvailabilityAwaitingPayment, model.DriverAvailabilityOnBooking); err != nil {
+				return err
+			}
+		}
+
+		fee, refund, err := recordCancelCharge(ctx, tx, booking, req)
+		if err != nil {
+			return err
+		}
+
+		const cancel = `UPDATE bookings SET status = 'cancelled', cancelled_at = $2, updated_at = $2 WHERE id = $1`
+		if _, err := tx.Exec(ctx, cancel, booking.ID, req.Now); err != nil {
+			return err
+		}
+		if err := insertEvent(ctx, tx, booking.ID, &booking.Status, model.BookingStatusCancelled,
+			model.ActorTypePassenger, &req.PassengerID, req.Now); err != nil {
+			return err
+		}
+		result = model.CancelResult{BookingID: booking.ID, Status: model.BookingStatusCancelled, Fee: fee, Refund: refund}
+		return nil
+	})
+	switch {
+	case errors.Is(err, model.ErrBookingNotFound), errors.Is(err, model.ErrInvalidStatus),
+		errors.Is(err, model.ErrCannotCancelInTrip):
+		return model.CancelResult{}, err
+	case err != nil:
+		return model.CancelResult{}, fmt.Errorf("repository: cancel booking %s: %w", req.BookingID, err)
+	}
+	return result, nil
+}
+
+// recordCancelCharge splits what was paid for the booking into fee and refund (model.CancelCharge),
+// records the cancellation with its fee and, when something goes back, a pending refund.
+func recordCancelCharge(ctx context.Context, tx pgx.Tx, booking model.Booking, req model.CancelRequest) (fee, refund int64, err error) {
+	payment, err := paidPayment(ctx, tx, booking.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	cancelFee, err := cancelFeeOf(ctx, tx, booking.FareSettingID)
+	if err != nil {
+		return 0, 0, err
+	}
+	fee, refund = model.CancelCharge(booking, payment.Amount, cancelFee, req.Now)
+
+	const insertCancellation = `
+		INSERT INTO cancellations (booking_id, cancelled_by, actor_id, reason, fee_amount, created_at)
+		VALUES ($1, 'passenger', $2, $3, $4, $5)`
+	if _, err := tx.Exec(ctx, insertCancellation, booking.ID, req.PassengerID, string(req.Reason), fee, req.Now); err != nil {
+		return 0, 0, err
+	}
+	if refund > 0 {
+		if err := insertRefund(ctx, tx, payment.ID, refund, model.RefundReasonPassengerCancel, req.Now); err != nil {
+			return 0, 0, err
+		}
+	}
+	return fee, refund, nil
+}
+
+// withdrawPendingOffer withdraws the booking's pending offer, if any, and releases its driver.
+func withdrawPendingOffer(ctx context.Context, tx pgx.Tx, bookingID, reason string, now time.Time) error {
+	const query = `
+		UPDATE ride_offers SET status = 'withdrawn', withdraw_reason = $2
+		WHERE booking_id = $1 AND status = 'pending'
+		RETURNING driver_id`
+	var driverID string
+	err := tx.QueryRow(ctx, query, bookingID, reason).Scan(&driverID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return releaseDriver(ctx, tx, driverID, now, model.DriverAvailabilityOffered)
+}
+
+// cancelFeeOf returns the cancellation fee of the fare setting a booking was priced with.
+func cancelFeeOf(ctx context.Context, tx pgx.Tx, fareSettingID string) (int64, error) {
+	var fee int64
+	err := tx.QueryRow(ctx, `SELECT cancel_fee FROM fare_settings WHERE id = $1`, fareSettingID).Scan(&fee)
+	return fee, err
+}
+
 // pendingOffer returns the booking's pending offer, or nil when none is pending.
 // ride_offers_pending_booking_idx guarantees at most one.
 func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.RideOffer, error) {
@@ -337,7 +442,7 @@ func (r *BookingRepository) expireOneOffer(ctx context.Context, now time.Time) (
 		if _, err := tx.Exec(ctx, `UPDATE ride_offers SET status = 'expired' WHERE id = $1`, offerID); err != nil {
 			return err
 		}
-		if err := releaseDriver(ctx, tx, driverID, now); err != nil {
+		if err := releaseDriver(ctx, tx, driverID, now, model.DriverAvailabilityOffered); err != nil {
 			return err
 		}
 		if status != model.BookingStatusOffering || method == nil || *method != model.MatchMethodManual {
@@ -401,7 +506,10 @@ func (r *BookingRepository) OfferNextDriver(ctx context.Context, s model.DriverS
 		}
 		if !found {
 			noDriver = true
-			return markNoDriver(ctx, tx, s.BookingID, status, nil, model.ActorTypeSystem, nil, now)
+			if err := markNoDriver(ctx, tx, s.BookingID, status, nil, model.ActorTypeSystem, nil, now); err != nil {
+				return err
+			}
+			return refundPaidInFull(ctx, tx, s.BookingID, model.RefundReasonNoDriver, now)
 		}
 		placed, err = placeOffer(ctx, tx, s.BookingID, driver, now, offerExpiresAt)
 		if err != nil {
@@ -419,16 +527,20 @@ func (r *BookingRepository) OfferNextDriver(ctx context.Context, s model.DriverS
 	return placed, nil
 }
 
-// lockBooking locks the passenger's booking row and returns its status and expiry.
+// lockBooking locks the passenger's booking row and returns it.
 // A booking of another passenger is reported as model.ErrBookingNotFound.
 func lockBooking(ctx context.Context, tx pgx.Tx, bookingID, passengerID string) (model.Booking, error) {
-	const query = `SELECT status, expires_at FROM bookings WHERE id = $1 AND passenger_id = $2 FOR UPDATE`
-	b := model.Booking{ID: bookingID, PassengerID: passengerID}
-	err := tx.QueryRow(ctx, query, bookingID, passengerID).Scan(&b.Status, &b.ExpiresAt)
+	b, err := scanBooking(tx.QueryRow(ctx, bookingForPassengerQuery+` FOR UPDATE`, bookingID, passengerID))
 	if isNotFound(err) {
 		return model.Booking{}, model.ErrBookingNotFound
 	}
 	return b, err
+}
+
+// lockBookingByID locks a booking row of any passenger, for system actions such as payment
+// notifications. A missing booking is pgx.ErrNoRows.
+func lockBookingByID(ctx context.Context, tx pgx.Tx, bookingID string) (model.Booking, error) {
+	return scanBooking(tx.QueryRow(ctx, bookingByIDQuery+` FOR UPDATE`, bookingID))
 }
 
 // ensureNoOtherActiveBooking returns model.ErrActiveBookingExists when the passenger has another
@@ -478,13 +590,17 @@ func placeOffer(ctx context.Context, tx pgx.Tx, bookingID string, driver model.N
 	return model.OfferPlaced{Offer: offer, Driver: driver}, nil
 }
 
-// releaseDriver sets a driver who was offered a booking back to available. A driver who has
-// moved on in the meantime (went offline, accepted) is left alone.
-func releaseDriver(ctx context.Context, tx pgx.Tx, driverID string, now time.Time) error {
+// releaseDriver sets a driver back to available, but only from one of the states in from: a
+// driver who has moved on in the meantime (went offline, took another booking) is left alone.
+func releaseDriver(ctx context.Context, tx pgx.Tx, driverID string, now time.Time, from ...model.DriverAvailability) error {
 	const query = `
 		UPDATE drivers SET availability = 'available', availability_changed_at = $2, updated_at = $2
-		WHERE id = $1 AND availability = 'offered'`
-	_, err := tx.Exec(ctx, query, driverID, now)
+		WHERE id = $1 AND availability::text = ANY($3::text[])`
+	states := make([]string, len(from))
+	for i, s := range from {
+		states[i] = string(s)
+	}
+	_, err := tx.Exec(ctx, query, driverID, now, states)
 	return err
 }
 

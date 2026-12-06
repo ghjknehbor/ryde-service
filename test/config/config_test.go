@@ -12,6 +12,9 @@ import (
 const (
 	testDatabaseURL = "postgres://localhost/ryde"
 	testMapsAPIKey  = "maps-key"
+
+	testMidtransServerKey = "SB-Mid-server-test"
+	testMidtransSigKey    = "signature-secret"
 )
 
 var (
@@ -25,6 +28,9 @@ func setEnv(t *testing.T, databaseURL, secret, key string) {
 	t.Setenv("JWT_SECRET", secret)
 	t.Setenv("DATA_ENCRYPTION_KEY", key)
 	t.Setenv("GOOGLE_MAPS_API_KEY", testMapsAPIKey)
+	t.Setenv("MIDTRANS_SERVER_KEY", testMidtransServerKey)
+	t.Setenv("MIDTRANS_SIGNATURE_SECRET_KEY", testMidtransSigKey)
+	t.Setenv("MIDTRANS_ENVIRONMENT", "")
 	t.Setenv("PORT", "")
 	t.Setenv("GIN_MODE", "")
 }
@@ -45,6 +51,53 @@ func TestLoad_Valid(t *testing.T) {
 	}
 	if cfg.Port != "8080" || cfg.GinMode != "debug" {
 		t.Errorf("Port, GinMode = %q, %q; want the defaults 8080, debug", cfg.Port, cfg.GinMode)
+	}
+	if cfg.MidtransServerKey != testMidtransServerKey || cfg.MidtransSignatureSecretKey != testMidtransSigKey ||
+		cfg.MidtransProduction {
+		t.Errorf("Midtrans = %q, %q, production %v; want both keys and the sandbox default",
+			cfg.MidtransServerKey, cfg.MidtransSignatureSecretKey, cfg.MidtransProduction)
+	}
+}
+
+func TestLoad_MidtransEnvironment(t *testing.T) {
+	tests := []struct {
+		value          string
+		wantProduction bool
+		wantErr        error
+	}{
+		{value: "sandbox", wantProduction: false},
+		{value: "production", wantProduction: true},
+		{value: "live", wantErr: config.ErrBadMidtransEnv},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			setEnv(t, testDatabaseURL, validSecret, validKey)
+			t.Setenv("MIDTRANS_ENVIRONMENT", tt.value)
+
+			cfg, err := config.Load()
+
+			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
+				t.Fatalf("Load() error = %v, want %v", err, tt.wantErr)
+			}
+			if cfg.MidtransProduction != tt.wantProduction {
+				t.Errorf("MidtransProduction = %v, want %v", cfg.MidtransProduction, tt.wantProduction)
+			}
+		})
+	}
+}
+
+func TestLoad_MissingMidtransKey(t *testing.T) {
+	for _, name := range []string{"MIDTRANS_SERVER_KEY", "MIDTRANS_SIGNATURE_SECRET_KEY"} {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, testDatabaseURL, validSecret, validKey)
+			t.Setenv(name, "")
+
+			_, err := config.Load()
+
+			if !errors.Is(err, config.ErrMissingMidtransKey) {
+				t.Errorf("Load() error = %v, want ErrMissingMidtransKey", err)
+			}
+		})
 	}
 }
 

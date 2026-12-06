@@ -47,6 +47,12 @@ const (
 	codeNoRoute            = "NO_ROUTE"
 	codeMapsUnavailable    = "MAPS_UNAVAILABLE"
 	codeActiveBooking      = "ACTIVE_BOOKING_EXISTS"
+	codeCannotCancelInTrip = "CANNOT_CANCEL_IN_TRIP"
+	codeGatewayUnavailable = "GATEWAY_UNAVAILABLE"
+	codeDriverNotAccepted  = "DRIVER_NOT_ACCEPTED"
+	codeReservationExpired = "RESERVATION_EXPIRED"
+	codeAlreadyPaid        = "ALREADY_PAID"
+	codeInvalidSignature   = "INVALID_SIGNATURE"
 	codeInternalError      = "INTERNAL_ERROR"
 
 	msgInternalError = "internal server error"
@@ -81,7 +87,7 @@ type errorSpec struct {
 
 // upstreamErrors wrap failures of other systems (network errors, upstream status codes). The
 // client gets only the sentinel's message; the full error goes to the log for operations.
-var upstreamErrors = []error{model.ErrMapsUnavailable}
+var upstreamErrors = []error{model.ErrMapsUnavailable, model.ErrGatewayUnavailable}
 
 // errorSpecs maps domain errors to responses. Order does not matter: every domain error matches
 // at most one sentinel.
@@ -110,6 +116,13 @@ var errorSpecs = []errorSpec{
 	{model.ErrNoRoute, http.StatusUnprocessableEntity, codeNoRoute},
 	{model.ErrMapsUnavailable, http.StatusServiceUnavailable, codeMapsUnavailable},
 	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
+	{model.ErrCannotCancelInTrip, http.StatusConflict, codeCannotCancelInTrip},
+	{model.ErrGatewayUnavailable, http.StatusBadGateway, codeGatewayUnavailable},
+	{model.ErrDriverNotAccepted, http.StatusConflict, codeDriverNotAccepted},
+	{model.ErrReservationExpired, http.StatusConflict, codeReservationExpired},
+	{model.ErrAlreadyPaid, http.StatusConflict, codeAlreadyPaid},
+	{model.ErrInvalidSignature, http.StatusUnauthorized, codeInvalidSignature},
+	{model.ErrUnknownGateway, http.StatusNotFound, codeNotFound},
 }
 
 // Write writes err in the contract error envelope with its default status and aborts the request.
