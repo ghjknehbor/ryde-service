@@ -29,6 +29,8 @@ const (
 	envMidtransServerKey = "MIDTRANS_SERVER_KEY"
 	envMidtransSigKey    = "MIDTRANS_SIGNATURE_SECRET_KEY"
 	envMidtransEnv       = "MIDTRANS_ENVIRONMENT"
+	envStreetViewAPIKey  = "GOOGLE_STREETVIEW_API_KEY"
+	envStreetViewSecret  = "GOOGLE_STREETVIEW_SIGNING_SECRET"
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
@@ -49,6 +51,8 @@ var (
 	ErrMissingMapsAPIKey  = errors.New("config: " + envGoogleMapsAPIKey + " is required")
 	ErrMissingMidtransKey = errors.New("config: " + envMidtransServerKey + " and " + envMidtransSigKey + " are required")
 	ErrBadMidtransEnv     = errors.New("config: " + envMidtransEnv + " must be " + midtransSandbox + " or " + midtransProduction)
+	ErrBadStreetView      = errors.New("config: set both " + envStreetViewAPIKey + " and " + envStreetViewSecret +
+		" (the secret is the URL-safe base64 signing secret from the Google Cloud console), or neither")
 )
 
 // Config holds every setting the service needs at startup.
@@ -63,6 +67,16 @@ type Config struct {
 	MidtransServerKey          string // Midtrans API key (Snap, refunds); never logged
 	MidtransSignatureSecretKey string // checks the signature of Midtrans notifications; never logged
 	MidtransProduction         bool   // false: the Midtrans sandbox
+
+	// Street View entrance photos (optional; both set or neither). The key is put into image links
+	// the app loads, so it must be a separate key restricted to the Street View Static API.
+	StreetViewAPIKey        string // never logged
+	StreetViewSigningSecret []byte // decoded URL signing secret; never logged
+}
+
+// StreetViewEnabled reports whether entrance photos are configured.
+func (c Config) StreetViewEnabled() bool {
+	return c.StreetViewAPIKey != ""
 }
 
 // DotEnvAllowed reports whether a settings file may be loaded: everywhere except release mode.
@@ -129,7 +143,25 @@ func Load() (Config, error) {
 	default:
 		return Config{}, ErrBadMidtransEnv
 	}
+	if err := loadStreetView(&cfg); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// loadStreetView reads the optional Street View settings: both or neither, and a secret that is
+// valid URL-safe base64. The decoding error is not wrapped, so the secret never reaches a log.
+func loadStreetView(cfg *Config) error {
+	key, secret := os.Getenv(envStreetViewAPIKey), os.Getenv(envStreetViewSecret)
+	if key == "" && secret == "" {
+		return nil
+	}
+	decoded, err := base64.URLEncoding.DecodeString(secret)
+	if key == "" || err != nil || len(decoded) == 0 {
+		return ErrBadStreetView
+	}
+	cfg.StreetViewAPIKey, cfg.StreetViewSigningSecret = key, decoded
+	return nil
 }
 
 func getEnv(key, fallback string) string {

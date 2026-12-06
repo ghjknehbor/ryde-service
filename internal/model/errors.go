@@ -39,6 +39,9 @@ var (
 	ErrActiveBookingExists = errors.New("you already have an active booking; finish or cancel it first")
 	ErrCannotCancelInTrip  = errors.New("the trip has started and can no longer be cancelled")
 
+	ErrQueryTooShort = errors.New("search text needs at least 2 characters")
+	ErrPlaceNotFound = errors.New("place not found")
+
 	ErrDriverNotAccepted  = errors.New("no driver has accepted this booking yet")
 	ErrReservationExpired = errors.New("the 3 minutes to pay have passed and the driver was released; please find a driver again")
 	ErrAlreadyPaid        = errors.New("this booking is already paid")

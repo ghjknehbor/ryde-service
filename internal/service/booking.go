@@ -382,8 +382,8 @@ func validateCreateBooking(in CreateBookingInput) error {
 	if in.PassengerCount > maxSeats {
 		return fmt.Errorf("%w: at most %d for %s", model.ErrTooManyPassengers, maxSeats, in.VehicleType)
 	}
-	if !validPoint(in.Pickup) || !validPoint(in.Destination) {
-		return fmt.Errorf("%w: lat must be within ±%d and lng within ±%d", model.ErrInvalidInput, maxLatitude, maxLongitude)
+	if !validCoordinates(in.Pickup.Lat, in.Pickup.Lng) || !validCoordinates(in.Destination.Lat, in.Destination.Lng) {
+		return errInvalidCoordinates()
 	}
 	if in.Pickup.Note != nil && utf8.RuneCountInString(*in.Pickup.Note) > maxPickupNoteChars {
 		return fmt.Errorf("%w: pickup.note must be at most %d characters", model.ErrInvalidInput, maxPickupNoteChars)
@@ -391,8 +391,15 @@ func validateCreateBooking(in CreateBookingInput) error {
 	return nil
 }
 
-func validPoint(p BookingPoint) bool {
-	return math.Abs(p.Lat) <= maxLatitude && math.Abs(p.Lng) <= maxLongitude
+// validCoordinates reports whether lat and lng are valid WGS84 degrees. Booking points and the
+// place search bias share it.
+func validCoordinates(lat, lng float64) bool {
+	return math.Abs(lat) <= maxLatitude && math.Abs(lng) <= maxLongitude
+}
+
+// errInvalidCoordinates is the error for coordinates validCoordinates rejects.
+func errInvalidCoordinates() error {
+	return fmt.Errorf("%w: lat must be within ±%d and lng within ±%d", model.ErrInvalidInput, maxLatitude, maxLongitude)
 }
 
 func validateMatch(in MatchInput) error {

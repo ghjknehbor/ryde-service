@@ -53,10 +53,13 @@ const (
 	codeReservationExpired = "RESERVATION_EXPIRED"
 	codeAlreadyPaid        = "ALREADY_PAID"
 	codeInvalidSignature   = "INVALID_SIGNATURE"
+	codeQueryTooShort      = "QUERY_TOO_SHORT"
+	codePlaceNotFound      = "PLACE_NOT_FOUND"
 	codeInternalError      = "INTERNAL_ERROR"
 
-	msgInternalError = "internal server error"
-	msgMalformedBody = "request body is not valid JSON or a field has the wrong type"
+	msgInternalError  = "internal server error"
+	msgMalformedBody  = "request body is not valid JSON or a field has the wrong type"
+	msgMalformedQuery = "a query parameter has the wrong type"
 
 	jsonTag     = "json"
 	jsonTagSkip = "-"
@@ -123,6 +126,8 @@ var errorSpecs = []errorSpec{
 	{model.ErrAlreadyPaid, http.StatusConflict, codeAlreadyPaid},
 	{model.ErrInvalidSignature, http.StatusUnauthorized, codeInvalidSignature},
 	{model.ErrUnknownGateway, http.StatusNotFound, codeNotFound},
+	{model.ErrQueryTooShort, http.StatusBadRequest, codeQueryTooShort},
+	{model.ErrPlaceNotFound, http.StatusNotFound, codePlaceNotFound},
 }
 
 // Write writes err in the contract error envelope with its default status and aborts the request.
@@ -173,14 +178,26 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 // request. The message names the JSON fields and rules that failed, never Go types or parser
 // internals.
 func WriteBinding(c *gin.Context, err error) {
-	c.AbortWithStatusJSON(http.StatusBadRequest,
-		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: bindingErrorMessage(err)}})
+	writeBindingMessage(c, bindingErrorMessage(err, msgMalformedBody))
 }
 
-func bindingErrorMessage(err error) string {
+// WriteQueryBinding is WriteBinding for query parameters (ShouldBindQuery): the same field
+// messages, and a message about the query instead of the body when a value cannot be parsed.
+func WriteQueryBinding(c *gin.Context, err error) {
+	writeBindingMessage(c, bindingErrorMessage(err, msgMalformedQuery))
+}
+
+func writeBindingMessage(c *gin.Context, message string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest,
+		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: message}})
+}
+
+// bindingErrorMessage names the fields and rules that failed, or returns malformed when the
+// input could not be parsed at all.
+func bindingErrorMessage(err error, malformed string) string {
 	var fieldErrs validator.ValidationErrors
 	if !errors.As(err, &fieldErrs) {
-		return msgMalformedBody
+		return malformed
 	}
 	problems := make([]string, 0, len(fieldErrs))
 	for _, fe := range fieldErrs {

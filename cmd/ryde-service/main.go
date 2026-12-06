@@ -181,17 +181,39 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 	paymentRepo := repository.NewPaymentRepository(pool)
 	paymentService := service.NewPaymentService(paymentRepo, midtrans, nil)
 
+	placeService, err := newPlaceService(cfg)
+	if err != nil {
+		return server.Controllers{}, nil, err
+	}
+
 	return server.Controllers{
 			PassengerAuth:    passenger.NewAuthController(passengerService, passengerAuth),
 			PassengerBooking: passenger.NewBookingController(bookingService, passengerAuth),
 			PassengerProfile: passenger.NewProfileController(passengerService),
 			PassengerPayment: passenger.NewPaymentController(paymentService, passengerAuth),
+			PassengerPlaces:  passenger.NewPlacesController(placeService, passengerAuth),
 			DriverAuth:       driver.NewAuthController(driverService, driverAuth),
 			PaymentWebhook:   system.NewPaymentWebhookController(paymentService),
 		}, []worker{
 			service.NewOfferExpiryWorker(bookingRepo, nil),
 			service.NewRefundWorker(paymentRepo, midtrans, nil),
 		}, nil
+}
+
+// newPlaceService builds the place search on the Google Maps key. Entrance photos are on only
+// when the Street View key and signing secret are configured; without them entrances come
+// without photos. A typed nil signer must not reach the service, so the interface stays nil.
+func newPlaceService(cfg config.Config) (*service.PlaceService, error) {
+	finder := maps.NewPlacesClient(cfg.GoogleMapsAPIKey, maps.PlacesEndpoints{}, nil)
+	if !cfg.StreetViewEnabled() {
+		slog.Info("entrance photos off: Street View key and signing secret not set")
+		return service.NewPlaceService(finder, nil), nil
+	}
+	signer, err := maps.NewStreetViewSigner(cfg.StreetViewAPIKey, cfg.StreetViewSigningSecret, "")
+	if err != nil {
+		return nil, err
+	}
+	return service.NewPlaceService(finder, signer), nil
 }
 
 // worker is a background loop that runs until its context is cancelled.
