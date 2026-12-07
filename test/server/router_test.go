@@ -31,7 +31,7 @@ func TestNewRouter_RejectsOversizedBody(t *testing.T) {
 	}
 }
 
-func TestNewRouter_MountsBookingPaymentAndPlacesRoutes(t *testing.T) {
+func TestNewRouter_MountsBookingPaymentPlacesAndTrackingRoutes(t *testing.T) {
 	mounted := map[string]bool{}
 	for _, r := range newRouter().Routes() {
 		mounted[r.Method+" "+r.Path] = true
@@ -43,6 +43,9 @@ func TestNewRouter_MountsBookingPaymentAndPlacesRoutes(t *testing.T) {
 		"POST /api/v1/webhooks/payments/:gateway",
 		"GET /api/v1/places/search",
 		"GET /api/v1/places/:place_id/entrances",
+		"GET /api/v1/bookings/:booking_id",
+		"GET /api/v1/bookings/:booking_id/tracking",
+		"POST /api/v1/bookings/:booking_id/passenger-location",
 	} {
 		if !mounted[want] {
 			t.Errorf("route %s not mounted", want)
@@ -67,12 +70,13 @@ func TestNewRouter_WebhookIsBodyCapped(t *testing.T) {
 func newRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	return server.NewRouter(server.Controllers{
-		PassengerAuth:    passenger.NewAuthController(nil, nil),
-		PassengerBooking: passenger.NewBookingController(nil, nil),
-		PassengerProfile: passenger.NewProfileController(nil),
-		PassengerPayment: passenger.NewPaymentController(nil, nil),
-		PassengerPlaces:  passenger.NewPlacesController(nil, nil),
-		DriverAuth:       driver.NewAuthController(nil, nil),
-		PaymentWebhook:   system.NewPaymentWebhookController(nil),
+		PassengerAuth:     passenger.NewAuthController(nil, nil),
+		PassengerBooking:  passenger.NewBookingController(nil, nil),
+		PassengerProfile:  passenger.NewProfileController(nil),
+		PassengerPayment:  passenger.NewPaymentController(nil, nil),
+		PassengerPlaces:   passenger.NewPlacesController(nil, nil),
+		PassengerTracking: passenger.NewTrackingController(nil, nil),
+		DriverAuth:        driver.NewAuthController(nil, nil),
+		PaymentWebhook:    system.NewPaymentWebhookController(nil),
 	})
 }

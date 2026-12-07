@@ -31,11 +31,8 @@ const (
 	// ride_offers.withdraw_reason values.
 	withdrawPassengerCancelled = "passenger_cancelled"
 
-	earthRadiusKM  = 6371.0 // mean earth radius, for the haversine distance
-	minutesPerHour = 60.0
-
 	// eligibleDriversQuery finds the drivers a booking may be offered to, nearest first.
-	// Distance is the haversine great-circle distance in km; there is no spatial index, the
+	// Distance and ETA follow model.DistanceKM and model.ETAMinutes; there is no spatial index, the
 	// filter on drivers_matchable_idx (status, availability) keeps the scan small.
 	// Parameters: $1 booking, $2 vehicle type, $3 passenger count, $4 pickup lat, $5 pickup lng,
 	// $6 max radius km, $7 seen since, $8 average speed km/h, $9 one driver or NULL, $10 limit,
@@ -373,24 +370,37 @@ func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.Ride
 	return &o, nil
 }
 
+// Driver of a booking as the passenger sees them (model.BookingDriver). Queries select
+// bookingDriverColumns, may add columns of their own, then use bookingDriverFrom and scan with
+// scanBookingDriver. The vehicle is joined by driver, not by bookings.vehicle_id: paid assignment
+// (assignPaidBooking) sets vehicle_id from the same join, so both name the same row while
+// vehicles.driver_id is UNIQUE (one vehicle per driver). Switch to vehicle_id here if that changes.
+const (
+	bookingDriverColumns = `d.id, d.full_name, d.rating_avg::float8, d.profile_photo_url,
+		v.make, v.model, v.colour, v.plate_number`
+	bookingDriverFrom = ` FROM drivers d JOIN vehicles v ON v.driver_id = d.id`
+)
+
+// scanBookingDriver scans bookingDriverColumns into d, then the query's own columns into extra.
+// No row means the booking points at a driver without a vehicle row: broken data, not a client error.
+func scanBookingDriver(row pgx.Row, bookingID, driverID string, d *model.BookingDriver, extra ...any) error {
+	targets := append([]any{&d.ID, &d.FullName, &d.RatingAvg, &d.ProfilePhotoURL,
+		&d.VehicleMake, &d.VehicleModel, &d.VehicleColour, &d.PlateNumber}, extra...)
+	err := row.Scan(targets...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("driver %s of booking %s has no vehicle", driverID, bookingID)
+	}
+	return err
+}
+
 // bookingDriver loads a driver with their vehicle and the ETA of their offer for this booking
 // (one offer per driver and booking, ride_offers_once_per_driver_idx).
 func bookingDriver(ctx context.Context, tx pgx.Tx, bookingID, driverID string) (*model.BookingDriver, error) {
-	const query = `
-				SELECT d.id, d.full_name, d.rating_avg::float8, d.profile_photo_url,
-						v.make, v.model, v.colour, v.plate_number, o.eta_to_pickup_min::int
-				FROM drivers d
-				JOIN vehicles v ON v.driver_id = d.id
-				LEFT JOIN ride_offers o ON o.booking_id = $1 AND o.driver_id = d.id
-				WHERE d.id = $2`
+	const query = `SELECT ` + bookingDriverColumns + `, o.eta_to_pickup_min::int` + bookingDriverFrom + `
+		LEFT JOIN ride_offers o ON o.booking_id = $1 AND o.driver_id = d.id
+		WHERE d.id = $2`
 	var d model.BookingDriver
-	err := tx.QueryRow(ctx, query, bookingID, driverID).Scan(&d.ID, &d.FullName, &d.RatingAvg, &d.ProfilePhotoURL,
-		&d.VehicleMake, &d.VehicleModel, &d.VehicleColour, &d.PlateNumber, &d.ETAMin)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// The booking points at a driver without a vehicle row: broken data, not a client error.
-		return nil, fmt.Errorf("driver %s of booking %s has no vehicle", driverID, bookingID)
-	}
-	if err != nil {
+	if err := scanBookingDriver(tx.QueryRow(ctx, query, bookingID, driverID), bookingID, driverID, &d, &d.ETAMin); err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -647,7 +657,7 @@ func queryEligibleDrivers(ctx context.Context, q queryer, s model.DriverSearch, 
 		query += lockDriversClause
 	}
 	rows, err := q.Query(ctx, query, s.BookingID, string(s.VehicleType), s.PassengerCount, s.Pickup.Lat, s.Pickup.Lng,
-		s.MaxRadiusKM, s.SeenSince, s.SpeedKMH, s.DriverID, s.Limit, earthRadiusKM, minutesPerHour)
+		s.MaxRadiusKM, s.SeenSince, s.SpeedKMH, s.DriverID, s.Limit, model.EarthRadiusKM, model.MinutesPerHour)
 	if err != nil {
 		return nil, err
 	}

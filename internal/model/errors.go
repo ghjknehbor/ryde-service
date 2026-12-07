@@ -39,6 +39,11 @@ var (
 	ErrActiveBookingExists = errors.New("you already have an active booking; finish or cancel it first")
 	ErrCannotCancelInTrip  = errors.New("the trip has started and can no longer be cancelled")
 
+	ErrTrackingClosed        = errors.New("this booking has ended; tracking is closed")
+	ErrLocationSharingClosed = errors.New("location sharing is only open while waiting for pickup; stop sending")
+	ErrImplausibleLocation   = errors.New("location jump is not plausible; the point was ignored")
+	ErrTooManyRequests       = errors.New("too many location updates; slow down")
+
 	ErrQueryTooShort = errors.New("search text needs at least 2 characters")
 	ErrPlaceNotFound = errors.New("place not found")
 

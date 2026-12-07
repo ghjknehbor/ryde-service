@@ -220,7 +220,10 @@ func (s *BookingService) Match(ctx context.Context, passengerID, bookingID strin
 	})
 }
 
-func (s *BookingService) FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
+// BookingDetail returns the passenger's booking with its pending offer and the driver the passenger
+// may see (visibleToPassenger). A booking ID that is not a UUID, an unknown booking and another
+// passenger's booking all give model.ErrBookingNotFound.
+func (s *BookingService) BookingDetail(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
 	if err := checkBookingID(bookingID); err != nil {
 		return model.BookingDetail{}, err
 	}
@@ -266,6 +269,8 @@ func passengerCancelReason(reason *string) (model.CancelReason, error) {
 	return r, nil
 }
 
+// visibleToPassenger removes what the passenger may not see yet: the driver (showsDriver) and,
+// before assignment, the plate (showsPlate). It works on copies, never on the store's values.
 func visibleToPassenger(d model.BookingDetail) model.BookingDetail {
 	if d.Driver == nil {
 		return d

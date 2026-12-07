@@ -23,13 +23,14 @@ const (
 // Controllers groups every HTTP controller the router mounts, one per contract file.
 // Add a field here for each new feature.
 type Controllers struct {
-	PassengerAuth    *passenger.AuthController        // passenger_auth.yaml, bound to the PASSENGER role
-	PassengerBooking *passenger.BookingController     // passenger_booking.yaml, behind the passenger access token
-	PassengerProfile *passenger.ProfileController     // GET /passengers/:id, in no contract yet (gap G-5)
-	PassengerPayment *passenger.PaymentController     // passenger_payment.yaml, behind the passenger access token
-	PassengerPlaces  *passenger.PlacesController      // passenger_places.yaml, behind the passenger access token
-	DriverAuth       *driver.AuthController           // driver_auth.yaml, bound to the DRIVER role
-	PaymentWebhook   *system.PaymentWebhookController // system_payment_webhook.yaml, signed by the gateway, no token
+	PassengerAuth     *passenger.AuthController        // passenger_auth.yaml, bound to the PASSENGER role
+	PassengerBooking  *passenger.BookingController     // passenger_booking.yaml, behind the passenger access token
+	PassengerProfile  *passenger.ProfileController     // GET /passengers/:id, in no contract yet (gap G-5)
+	PassengerPayment  *passenger.PaymentController     // passenger_payment.yaml, behind the passenger access token
+	PassengerPlaces   *passenger.PlacesController      // passenger_places.yaml, behind the passenger access token
+	PassengerTracking *passenger.TrackingController    // passenger_tracking.yaml, behind the passenger access token
+	DriverAuth        *driver.AuthController           // driver_auth.yaml, bound to the DRIVER role
+	PaymentWebhook    *system.PaymentWebhookController // system_payment_webhook.yaml, signed by the gateway, no token
 }
 
 // NewRouter returns a Gin engine with logging, panic recovery, /health and the /api/v1 routes.
@@ -47,6 +48,7 @@ func NewRouter(ctrl Controllers) *gin.Engine {
 	ctrl.PassengerProfile.RegisterRoutes(api)
 	ctrl.PassengerPayment.RegisterRoutes(api)
 	ctrl.PassengerPlaces.RegisterRoutes(api)
+	ctrl.PassengerTracking.RegisterRoutes(api)
 	ctrl.DriverAuth.RegisterRoutes(api)
 	ctrl.PaymentWebhook.RegisterRoutes(api)
 

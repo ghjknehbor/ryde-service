@@ -99,9 +99,11 @@ type TripLocation struct {
 	ID         int64
 	BookingID  string
 	ActorType  ActorType
-	LatEnc     string // AES-GCM ciphertext
-	LngEnc     string // AES-GCM ciphertext
-	RecordedAt time.Time
+	LatEnc     string    // AES-GCM ciphertext
+	LngEnc     string    // AES-GCM ciphertext
+	AccuracyM  *float64  // reported by the phone; nil when not sent
+	RecordedAt time.Time // device clock
+	ReceivedAt time.Time // server clock; update limits are checked against it
 }
 
 // Cancellation records who cancelled a booking and the fee (table cancellations).
@@ -174,12 +176,15 @@ type Rating struct {
 	CreatedAt time.Time
 }
 
+// BookingDetail is a booking as GET /bookings/{id} reads it: the booking, its pending offer (nil when
+// none) and its driver (the accepted driver, else the driver of the pending offer; nil when none).
 type BookingDetail struct {
 	Booking      Booking
 	PendingOffer *RideOffer
 	Driver       *BookingDriver
 }
 
+// BookingDriver is a booking's driver with their vehicle, as shown to the passenger.
 type BookingDriver struct {
 	ID              string
 	FullName        string
@@ -192,6 +197,7 @@ type BookingDriver struct {
 	ETAMin          *int
 }
 
+// FirstName is the only part of the name shown to passengers.
 func (d BookingDriver) FirstName() string {
 	return firstName(d.FullName)
 }

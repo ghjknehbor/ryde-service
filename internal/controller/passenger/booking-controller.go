@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	bookingsPath       = "/bookings"
-	nearbyDriversPath  = "/:booking_id/nearby-drivers"
-	matchPath          = "/:booking_id/match"
-	currentBookingPath = "/:booking_id"
-	cancelPath         = "/:booking_id/cancel"
-	bookingIDKey       = "booking_id"
+	bookingsPath      = "/bookings"
+	nearbyDriversPath = "/:booking_id/nearby-drivers"
+	matchPath         = "/:booking_id/match"
+	bookingDetailPath = "/:booking_id"
+	cancelPath        = "/:booking_id/cancel"
+	bookingIDKey      = "booking_id"
 )
 
 // BookingUseCase is what BookingController needs from the service layer.
@@ -29,7 +29,7 @@ type BookingUseCase interface {
 	CreateDraft(ctx context.Context, passengerID string, in service.CreateBookingInput) (service.DraftBooking, error)
 	NearbyDrivers(ctx context.Context, passengerID, bookingID string) (service.NearbyDrivers, error)
 	Match(ctx context.Context, passengerID, bookingID string, in service.MatchInput) (model.OfferPlaced, error)
-	FetchCurrentBooking(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error)
+	BookingDetail(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error)
 	Cancel(ctx context.Context, passengerID, bookingID string, reason *string) (model.CancelResult, error)
 }
 
@@ -50,7 +50,7 @@ func (ctrl *BookingController) RegisterRoutes(rg *gin.RouterGroup) {
 	bookings.POST("", ctrl.create)
 	bookings.GET(nearbyDriversPath, ctrl.nearbyDrivers)
 	bookings.POST(matchPath, ctrl.match)
-	bookings.GET(currentBookingPath, ctrl.currentBooking)
+	bookings.GET(bookingDetailPath, ctrl.getDetail)
 	bookings.POST(cancelPath, ctrl.cancel)
 }
 
@@ -133,8 +133,10 @@ func (ctrl *BookingController) match(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-func (ctrl *BookingController) currentBooking(c *gin.Context) {
-	detail, err := ctrl.bookings.FetchCurrentBooking(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey))
+// getDetail handles GET /bookings/:booking_id: the passenger's booking with its driver as far as the
+// passenger may see them.
+func (ctrl *BookingController) getDetail(c *gin.Context) {
+	detail, err := ctrl.bookings.BookingDetail(c.Request.Context(), middleware.UserID(c), c.Param(bookingIDKey))
 	if err != nil {
 		httperror.Write(c, err)
 		return
@@ -162,6 +164,7 @@ func (ctrl *BookingController) cancel(c *gin.Context) {
 	})
 }
 
+// bookingDetailResponse maps a booking detail, already filtered by the service, to the contract body.
 func bookingDetailResponse(d model.BookingDetail) dto.BookingDetailResponse {
 	b := d.Booking
 	matching := dto.MatchingResponse{
@@ -211,10 +214,15 @@ func bookingDriverResponse(d *model.BookingDriver) *dto.BookingDriverResponse {
 		Rating:          d.RatingAvg,
 		ProfilePhotoURL: d.ProfilePhotoURL,
 		ETAMin:          d.ETAMin,
-		Vehicle: dto.BookingVehicleResponse{
-			VehicleResponse: dto.VehicleResponse{Make: d.VehicleMake, Model: d.VehicleModel, Colour: d.VehicleColour},
-			PlateNumber:     d.PlateNumber,
-		},
+		Vehicle:         bookingVehicleResponse(*d),
+	}
+}
+
+// bookingVehicleResponse maps the driver's vehicle with the plate number (nil stays JSON null).
+func bookingVehicleResponse(d model.BookingDriver) dto.BookingVehicleResponse {
+	return dto.BookingVehicleResponse{
+		VehicleResponse: dto.VehicleResponse{Make: d.VehicleMake, Model: d.VehicleModel, Colour: d.VehicleColour},
+		PlateNumber:     d.PlateNumber,
 	}
 }
 

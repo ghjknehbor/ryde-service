@@ -349,7 +349,8 @@ Table trip_locations {
   lat         varchar(255) [not null, note: '(enc) GPS trace is encrypted at rest (SR-07)']
   lng         varchar(255) [not null, note: '(enc)']
   accuracy_m  numeric(6,1) [note: 'Accuracy reported by the phone; sent by the passenger app']
-  recorded_at timestamptz  [not null]
+  recorded_at timestamptz  [not null, note: 'Phone clock: when the device recorded the point']
+  received_at timestamptz  [not null, default: `now()`, note: 'Server clock: when the point arrived; the per-side update limits are checked against it']
 
   indexes {
     (booking_id, actor_type, recorded_at) [name: 'trip_locations_trace_idx']
