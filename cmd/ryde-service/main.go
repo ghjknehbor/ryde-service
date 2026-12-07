@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 	"ryde-service/internal/config"
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
+	"ryde-service/internal/controller/system"
 	"ryde-service/internal/database"
 	"ryde-service/internal/maps"
 	"ryde-service/internal/model"
+	"ryde-service/internal/payment"
 	"ryde-service/internal/repository"
 	"ryde-service/internal/security"
 	"ryde-service/internal/server"
@@ -66,21 +69,20 @@ func run() error {
 	}
 	defer pool.Close()
 
-	controllers, offerWorker, err := wire(cfg, pool)
+	controllers, workers, err := wire(cfg, pool)
 	if err != nil {
 		return err
 	}
 
-	// The offer worker stops with ctx; run waits for it so no sweep is cut off mid-transaction
-	// before pool.Close.
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		offerWorker.Run(ctx)
-	}()
+	// The workers (offer expiry, refunds) stop with ctx; run waits for them so no sweep is cut off
+	// mid-transaction before pool.Close.
+	var running sync.WaitGroup
+	for _, w := range workers {
+		running.Go(func() { w.Run(ctx) })
+	}
 	defer func() {
 		stop()
-		<-workerDone
+		running.Wait()
 	}()
 
 	srv := &http.Server{
@@ -134,7 +136,7 @@ func loadSettingsFile() error {
 
 // wire builds repository -> service -> controller for every feature, plus the offer expiry worker.
 // Passenger and driver each get their own AuthService, bound to their own table.
-func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, *service.OfferExpiryWorker, error) {
+func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, error) {
 	hasher := security.NewArgon2idHasher()
 	tokens, err := security.NewTokenIssuer(cfg.JWTSecret, nil)
 	if err != nil {
@@ -169,10 +171,55 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, *service.O
 	bookingRepo := repository.NewBookingRepository(pool)
 	bookingService := service.NewBookingService(bookingRepo, maps.NewRoutesClient(cfg.GoogleMapsAPIKey, "", nil), nil)
 
+	snapURL, apiBaseURL := payment.Endpoints(cfg.MidtransProduction)
+	midtrans := payment.NewMidtransClient(payment.MidtransConfig{
+		ServerKey:          cfg.MidtransServerKey,
+		SignatureSecretKey: cfg.MidtransSignatureSecretKey,
+		SnapURL:            snapURL,
+		APIBaseURL:         apiBaseURL,
+	}, nil)
+	paymentRepo := repository.NewPaymentRepository(pool)
+	paymentService := service.NewPaymentService(paymentRepo, midtrans, nil)
+
+	trackingService := service.NewTrackingService(repository.NewTrackingRepository(pool), fieldCipher, nil)
+
+	placeService, err := newPlaceService(cfg)
+	if err != nil {
+		return server.Controllers{}, nil, err
+	}
+
 	return server.Controllers{
-		PassengerAuth:    passenger.NewAuthController(passengerService, passengerAuth),
-		PassengerBooking: passenger.NewBookingController(bookingService, passengerAuth),
-		PassengerProfile: passenger.NewProfileController(passengerService),
-		DriverAuth:       driver.NewAuthController(driverService, driverAuth),
-	}, service.NewOfferExpiryWorker(bookingRepo, nil), nil
+			PassengerAuth:     passenger.NewAuthController(passengerService, passengerAuth),
+			PassengerBooking:  passenger.NewBookingController(bookingService, passengerAuth),
+			PassengerProfile:  passenger.NewProfileController(passengerService),
+			PassengerPayment:  passenger.NewPaymentController(paymentService, passengerAuth),
+			PassengerPlaces:   passenger.NewPlacesController(placeService, passengerAuth),
+			PassengerTracking: passenger.NewTrackingController(trackingService, passengerAuth),
+			DriverAuth:        driver.NewAuthController(driverService, driverAuth),
+			PaymentWebhook:    system.NewPaymentWebhookController(paymentService),
+		}, []worker{
+			service.NewOfferExpiryWorker(bookingRepo, nil),
+			service.NewRefundWorker(paymentRepo, midtrans, nil),
+		}, nil
+}
+
+// newPlaceService builds the place search on the Google Maps key. Entrance photos are on only
+// when the Street View key and signing secret are configured; without them entrances come
+// without photos. A typed nil signer must not reach the service, so the interface stays nil.
+func newPlaceService(cfg config.Config) (*service.PlaceService, error) {
+	finder := maps.NewPlacesClient(cfg.GoogleMapsAPIKey, maps.PlacesEndpoints{}, nil)
+	if !cfg.StreetViewEnabled() {
+		slog.Info("entrance photos off: Street View key and signing secret not set")
+		return service.NewPlaceService(finder, nil), nil
+	}
+	signer, err := maps.NewStreetViewSigner(cfg.StreetViewAPIKey, cfg.StreetViewSigningSecret, "")
+	if err != nil {
+		return nil, err
+	}
+	return service.NewPlaceService(finder, signer), nil
+}
+
+// worker is a background loop that runs until its context is cancelled.
+type worker interface {
+	Run(ctx context.Context)
 }

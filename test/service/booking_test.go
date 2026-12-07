@@ -38,13 +38,17 @@ func (f *fakeRoutes) ComputeRoute(context.Context, model.LatLng, model.LatLng, m
 
 // fakeBookingStore is an in-memory service.BookingStore that records what it was asked.
 type fakeBookingStore struct {
-	booking    model.Booking
-	getErr     error
-	candidates []model.NearbyDriver
-	matchErr   error
-	created    *model.Booking
-	search     *model.DriverSearch
-	matchStart *model.MatchStart
+	booking     model.Booking
+	getErr      error
+	candidates  []model.NearbyDriver
+	matchErr    error
+	created     *model.Booking
+	search      *model.DriverSearch
+	matchStart  *model.MatchStart
+	detail      model.BookingDetail // returned by GetBookingDetail to its owner
+	detailCalls int                 // how often GetBookingDetail was called
+	cancelReq   *model.CancelRequest
+	cancelErr   error
 }
 
 func (f *fakeBookingStore) CurrentFareSetting(context.Context, model.VehicleType, time.Time) (model.FareSetting, error) {
@@ -81,6 +85,27 @@ func (f *fakeBookingStore) StartMatch(_ context.Context, m model.MatchStart) (mo
 	b.Status = model.BookingStatusOffering
 	b.MatchMethod = &m.Method
 	return model.OfferPlaced{Booking: b, Offer: model.RideOffer{ExpiresAt: m.OfferExpiresAt}}, nil
+}
+
+// GetBookingDetail returns f.detail to its owner and ErrBookingNotFound to anyone else, like the
+// repository. getErr fails it, as it fails GetForPassenger.
+func (f *fakeBookingStore) GetBookingDetail(_ context.Context, bookingID, passengerID string) (model.BookingDetail, error) {
+	f.detailCalls++
+	if f.getErr != nil {
+		return model.BookingDetail{}, f.getErr
+	}
+	if bookingID != f.detail.Booking.ID || passengerID != f.detail.Booking.PassengerID {
+		return model.BookingDetail{}, model.ErrBookingNotFound
+	}
+	return f.detail, nil
+}
+
+func (f *fakeBookingStore) Cancel(_ context.Context, req model.CancelRequest) (model.CancelResult, error) {
+	f.cancelReq = &req
+	if f.cancelErr != nil {
+		return model.CancelResult{}, f.cancelErr
+	}
+	return model.CancelResult{BookingID: req.BookingID, Status: model.BookingStatusCancelled}, nil
 }
 
 func draftBooking() model.Booking {
@@ -360,5 +385,71 @@ func TestDriverSearchFor_MotorbikeSpeed(t *testing.T) {
 
 	if s.SpeedKMH != 25 || s.Pickup.Lat != b.PickupLat || s.Limit != 1 {
 		t.Errorf("DriverSearchFor() = %+v, want motorbike speed 25, the pickup and limit 1", s)
+	}
+}
+
+func TestCancel_Reasons(t *testing.T) {
+	empty, unsafe, changed := "", "unsafe_situation", "passenger_changed_mind"
+	tests := []struct {
+		name   string
+		reason *string
+		want   model.CancelReason
+	}{
+		{name: "missing means changed mind", reason: nil, want: model.CancelReasonPassengerChangedMind},
+		{name: "empty means changed mind", reason: &empty, want: model.CancelReasonPassengerChangedMind},
+		{name: "changed mind", reason: &changed, want: model.CancelReasonPassengerChangedMind},
+		{name: "unsafe situation", reason: &unsafe, want: model.CancelReasonUnsafeSituation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeBookingStore{}
+			clock := newTestClock()
+			svc := service.NewBookingService(store, &fakeRoutes{}, clock.Clock())
+
+			got, err := svc.Cancel(context.Background(), testPassengerID, testBookingID, tt.reason)
+
+			if err != nil || got.Status != model.BookingStatusCancelled {
+				t.Fatalf("Cancel() = %+v, %v; want cancelled, nil", got, err)
+			}
+			want := model.CancelRequest{BookingID: testBookingID, PassengerID: testPassengerID, Reason: tt.want, Now: clock.Now()}
+			if *store.cancelReq != want {
+				t.Errorf("store got %+v, want %+v", *store.cancelReq, want)
+			}
+		})
+	}
+}
+
+func TestCancel_Errors(t *testing.T) {
+	driverReason, unknown := string(model.CancelReasonPassengerNoShow), "bored"
+	tests := []struct {
+		name      string
+		bookingID string
+		reason    *string
+		storeErr  error
+		wantErr   error
+		wantStore bool
+	}{
+		{name: "booking ID not a UUID", bookingID: "42", wantErr: model.ErrBookingNotFound},
+		{name: "driver-only reason", bookingID: testBookingID, reason: &driverReason, wantErr: model.ErrInvalidInput},
+		{name: "unknown reason", bookingID: testBookingID, reason: &unknown, wantErr: model.ErrInvalidInput},
+		{name: "trip started", bookingID: testBookingID, storeErr: model.ErrCannotCancelInTrip,
+			wantErr: model.ErrCannotCancelInTrip, wantStore: true},
+		{name: "already ended", bookingID: testBookingID, storeErr: model.ErrInvalidStatus,
+			wantErr: model.ErrInvalidStatus, wantStore: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &fakeBookingStore{cancelErr: tt.storeErr}
+			svc := service.NewBookingService(store, &fakeRoutes{}, newTestClock().Clock())
+
+			_, err := svc.Cancel(context.Background(), testPassengerID, tt.bookingID, tt.reason)
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Cancel() error = %v, want %v", err, tt.wantErr)
+			}
+			if asked := store.cancelReq != nil; asked != tt.wantStore {
+				t.Errorf("store asked = %v, want %v", asked, tt.wantStore)
+			}
+		})
 	}
 }

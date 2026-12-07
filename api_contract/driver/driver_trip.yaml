@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ryde – Driver Trip API
-  version: 3.0.0
+  version: 3.1.0
   description: |
     Ride offers, assignment and trip endpoints for the Driver App.
 
@@ -21,6 +21,8 @@ info:
     **Trip (after payment):**
     1. `GET /drivers/me/current-booking` — the assigned booking.
     2. Drive to the pickup entrance; `POST /drivers/me/location` keeps running every 5 s.
+       `GET /bookings/{booking_id}/passenger-location` (poll every 10 s) shows where the passenger
+       is waiting, if they share their location. Available while `assigned` and `arrived`.
     3. `POST /bookings/{booking_id}/arrived` — within 100 m of the pickup point.
        Starts the 5-minute no-show timer.
     4. `POST /bookings/{booking_id}/start` — passenger on board. From now on neither side can cancel.
@@ -178,6 +180,40 @@ paths:
                 $ref: "#/components/schemas/CurrentBookingResponseDto"
         "204":
           description: The driver has no assigned booking. No body.
+
+  # ── Trip Step 2: Passenger Location ──────────────────────────────────────
+  /api/v1/bookings/{booking_id}/passenger-location:
+    get:
+      tags: [Driver Trip]
+      summary: "Trip Step 2 – Where the passenger is waiting"
+      description: |
+        Returns the passenger's latest shared position while the booking is `assigned` or
+        `arrived`, so the driver can find them at the pickup point. Poll every 10 s.
+        `sharing: false` means the passenger hasn't shared a position (no permission, or nothing
+        sent in the last 60 s); show "location not shared" and use the pickup point.
+      security:
+        - AccessToken: []
+      parameters:
+        - $ref: "#/components/parameters/BookingId"
+      responses:
+        "200":
+          description: "The passenger’s latest position, or `sharing: false`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PassengerLocationResponseDto"
+        "404":
+          description: "`BOOKING_NOT_FOUND` – also when the booking belongs to someone else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`LOCATION_SHARING_CLOSED` – booking is not `assigned` or `arrived`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   # ── Trip Step 3: Arrived at Pickup ───────────────────────────────────────
   /api/v1/bookings/{booking_id}/arrived:
@@ -627,6 +663,32 @@ components:
           type: string
           format: date-time
           example: "2026-11-30T16:04:12+07:00"
+
+    PassengerLocationResponseDto:
+      type: object
+      properties:
+        sharing:
+          type: boolean
+          description: "`false` when no position arrived in the last 60 s; the other fields are then `null`."
+          example: true
+        lat:
+          type: [number, "null"]
+          example: -6.30461
+        lng:
+          type: [number, "null"]
+          example: 106.64389
+        accuracy_m:
+          type: [number, "null"]
+          description: Horizontal accuracy reported by the passenger's phone, in metres.
+          example: 12
+        distance_to_pickup_m:
+          type: [integer, "null"]
+          description: Straight-line distance between the passenger and the pickup point.
+          example: 25
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+          example: "2026-11-30T16:08:40+07:00"
 
     ArrivedResponseDto:
       type: object

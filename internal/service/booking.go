@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -30,6 +32,9 @@ const (
 	motorbikeSpeedKMH = 25.0
 )
 
+// passengerCancelReasons are the cancel_reason values a passenger may give; the others belong to drivers.
+var passengerCancelReasons = []model.CancelReason{model.CancelReasonPassengerChangedMind, model.CancelReasonUnsafeSituation}
+
 // BookingStore is what BookingService needs from the data layer. repository.BookingRepository satisfies it.
 type BookingStore interface {
 	CurrentFareSetting(ctx context.Context, vehicleType model.VehicleType, now time.Time) (model.FareSetting, error)
@@ -37,6 +42,8 @@ type BookingStore interface {
 	GetForPassenger(ctx context.Context, bookingID, passengerID string) (model.Booking, error)
 	NearbyDrivers(ctx context.Context, s model.DriverSearch) ([]model.NearbyDriver, error)
 	StartMatch(ctx context.Context, m model.MatchStart) (model.OfferPlaced, error)
+	GetBookingDetail(ctx context.Context, bookingID, passengerID string) (model.BookingDetail, error)
+	Cancel(ctx context.Context, req model.CancelRequest) (model.CancelResult, error)
 }
 
 // RoutePlanner calculates the route between two points. maps.RoutesClient satisfies it.
@@ -213,12 +220,102 @@ func (s *BookingService) Match(ctx context.Context, passengerID, bookingID strin
 	})
 }
 
+// BookingDetail returns the passenger's booking with its pending offer and the driver the passenger
+// may see (visibleToPassenger). A booking ID that is not a UUID, an unknown booking and another
+// passenger's booking all give model.ErrBookingNotFound.
+func (s *BookingService) BookingDetail(ctx context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
+	if err := checkBookingID(bookingID); err != nil {
+		return model.BookingDetail{}, err
+	}
+	detail, err := s.store.GetBookingDetail(ctx, bookingID, passengerID)
+	if err != nil {
+		return model.BookingDetail{}, err
+	}
+	return visibleToPassenger(detail), nil
+}
+
+// Cancel cancels the passenger's booking at any status before the trip starts. reason is optional:
+// missing or empty means passenger_changed_mind; a passenger may only give the reasons in
+// passengerCancelReasons. It returns model.ErrInvalidInput for another reason,
+// model.ErrBookingNotFound, model.ErrCannotCancelInTrip and model.ErrInvalidStatus.
+func (s *BookingService) Cancel(ctx context.Context, passengerID, bookingID string, reason *string) (model.CancelResult, error) {
+	if err := checkBookingID(bookingID); err != nil {
+		return model.CancelResult{}, err
+	}
+	cancelReason, err := passengerCancelReason(reason)
+	if err != nil {
+		return model.CancelResult{}, err
+	}
+	return s.store.Cancel(ctx, model.CancelRequest{
+		BookingID:   bookingID,
+		PassengerID: passengerID,
+		Reason:      cancelReason,
+		Now:         s.now(),
+	})
+}
+
+func passengerCancelReason(reason *string) (model.CancelReason, error) {
+	if reason == nil || *reason == "" {
+		return model.CancelReasonPassengerChangedMind, nil
+	}
+	r := model.CancelReason(*reason)
+	if !slices.Contains(passengerCancelReasons, r) {
+		allowed := make([]string, len(passengerCancelReasons))
+		for i, a := range passengerCancelReasons {
+			allowed[i] = string(a)
+		}
+		return "", fmt.Errorf("%w: reason must be one of %s", model.ErrInvalidInput, strings.Join(allowed, ", "))
+	}
+	return r, nil
+}
+
+// visibleToPassenger removes what the passenger may not see yet: the driver (showsDriver) and,
+// before assignment, the plate (showsPlate). It works on copies, never on the store's values.
+func visibleToPassenger(d model.BookingDetail) model.BookingDetail {
+	if d.Driver == nil {
+		return d
+	}
+	if !showsDriver(d.Booking) {
+		d.Driver = nil
+		return d
+	}
+	if !showsPlate(d.Booking.Status) {
+		driver := *d.Driver // copy, so the store's value is not changed
+		driver.PlateNumber = nil
+		d.Driver = &driver
+	}
+	return d
+}
+
+// showsDriver: in offering, only the driver the passenger picked (manual); from driver_accepted
+// to completed, the accepted driver; otherwise nobody.
+func showsDriver(b model.Booking) bool {
+	switch b.Status {
+	case model.BookingStatusOffering:
+		return b.MatchMethod != nil && *b.MatchMethod == model.MatchMethodManual
+	case model.BookingStatusDriverAccepted, model.BookingStatusAssigned, model.BookingStatusArrived,
+		model.BookingStatusInTrip, model.BookingStatusCompleted:
+		return true
+	}
+	return false
+}
+
+// showsPlate: the plate number is shown from assigned on (contract: null until assigned).
+func showsPlate(status model.BookingStatus) bool {
+	switch status {
+	case model.BookingStatusAssigned, model.BookingStatusArrived, model.BookingStatusInTrip,
+		model.BookingStatusCompleted:
+		return true
+	}
+	return false
+}
+
 // draftOf returns the passenger's booking if it is a draft that has not expired. A booking ID
 // that is not a UUID cannot exist, so it is reported as not found without a query. An expired
 // draft is refused even while no job has set it to expired yet (README gap G-9).
 func (s *BookingService) draftOf(ctx context.Context, passengerID, bookingID string, now time.Time) (model.Booking, error) {
-	if uuid.Validate(bookingID) != nil {
-		return model.Booking{}, model.ErrBookingNotFound
+	if err := checkBookingID(bookingID); err != nil {
+		return model.Booking{}, err
 	}
 	booking, err := s.store.GetForPassenger(ctx, bookingID, passengerID)
 	if err != nil {
@@ -228,6 +325,15 @@ func (s *BookingService) draftOf(ctx context.Context, passengerID, bookingID str
 		return model.Booking{}, model.ErrInvalidStatus
 	}
 	return booking, nil
+}
+
+// checkBookingID reports a booking ID that is not a UUID as model.ErrBookingNotFound: such a booking
+// cannot exist, so the store is not asked.
+func checkBookingID(bookingID string) error {
+	if uuid.Validate(bookingID) != nil {
+		return model.ErrBookingNotFound
+	}
+	return nil
 }
 
 // DriverSearchFor is the eligibility search for a booking at now, up to MaxSearchRadiusKM.
@@ -281,8 +387,8 @@ func validateCreateBooking(in CreateBookingInput) error {
 	if in.PassengerCount > maxSeats {
 		return fmt.Errorf("%w: at most %d for %s", model.ErrTooManyPassengers, maxSeats, in.VehicleType)
 	}
-	if !validPoint(in.Pickup) || !validPoint(in.Destination) {
-		return fmt.Errorf("%w: lat must be within ±%d and lng within ±%d", model.ErrInvalidInput, maxLatitude, maxLongitude)
+	if !validCoordinates(in.Pickup.Lat, in.Pickup.Lng) || !validCoordinates(in.Destination.Lat, in.Destination.Lng) {
+		return errInvalidCoordinates()
 	}
 	if in.Pickup.Note != nil && utf8.RuneCountInString(*in.Pickup.Note) > maxPickupNoteChars {
 		return fmt.Errorf("%w: pickup.note must be at most %d characters", model.ErrInvalidInput, maxPickupNoteChars)
@@ -290,8 +396,15 @@ func validateCreateBooking(in CreateBookingInput) error {
 	return nil
 }
 
-func validPoint(p BookingPoint) bool {
-	return math.Abs(p.Lat) <= maxLatitude && math.Abs(p.Lng) <= maxLongitude
+// validCoordinates reports whether lat and lng are valid WGS84 degrees. Booking points and the
+// place search bias share it.
+func validCoordinates(lat, lng float64) bool {
+	return math.Abs(lat) <= maxLatitude && math.Abs(lng) <= maxLongitude
+}
+
+// errInvalidCoordinates is the error for coordinates validCoordinates rejects.
+func errInvalidCoordinates() error {
+	return fmt.Errorf("%w: lat must be within ±%d and lng within ±%d", model.ErrInvalidInput, maxLatitude, maxLongitude)
 }
 
 func validateMatch(in MatchInput) error {

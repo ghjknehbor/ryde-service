@@ -1,14 +1,41 @@
 package model
 
 import (
+	"math"
 	"strings"
 	"time"
+)
+
+// Geometry shared by the driver search SQL (repository eligibleDriversQuery) and Go code, so both
+// compute distances and ETAs the same way.
+const (
+	EarthRadiusKM  = 6371.0 // mean earth radius, for the haversine distance
+	MinutesPerHour = 60.0
 )
 
 // LatLng is a point on the map in WGS84 degrees.
 type LatLng struct {
 	Lat float64
 	Lng float64
+}
+
+// DistanceKM is the haversine great-circle distance between a and b in km, the formula of
+// eligibleDriversQuery.
+func DistanceKM(a, b LatLng) float64 {
+	dLat := radians(b.Lat-a.Lat) / 2
+	dLng := radians(b.Lng-a.Lng) / 2
+	h := math.Pow(math.Sin(dLat), 2) + math.Cos(radians(a.Lat))*math.Cos(radians(b.Lat))*math.Pow(math.Sin(dLng), 2)
+	return 2 * EarthRadiusKM * math.Asin(math.Sqrt(h))
+}
+
+// ETAMinutes is the driving time for km at speedKMH in whole minutes, rounded up and at least 1,
+// the rule of eligibleDriversQuery (GREATEST(1, CEIL(km / speed * 60))).
+func ETAMinutes(km, speedKMH float64) int {
+	return max(1, int(math.Ceil(km/speedKMH*MinutesPerHour)))
+}
+
+func radians(degrees float64) float64 {
+	return degrees * math.Pi / 180
 }
 
 // Route is the driving route between two points, as calculated by the maps provider.
@@ -50,7 +77,11 @@ type NearbyDriver struct {
 
 // FirstName is the only part of the name shown to passengers.
 func (d NearbyDriver) FirstName() string {
-	first, _, _ := strings.Cut(strings.TrimSpace(d.FullName), " ")
+	return firstName(d.FullName)
+}
+
+func firstName(fullName string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(fullName), " ")
 	return first
 }
 

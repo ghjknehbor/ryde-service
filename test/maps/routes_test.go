@@ -2,7 +2,6 @@ package maps_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -13,37 +12,15 @@ import (
 	"ryde-service/internal/model"
 )
 
-const testAPIKey = "test-key"
-
 var (
 	pickup      = model.LatLng{Lat: -6.30455, Lng: 106.64372}
 	destination = model.LatLng{Lat: -6.30121, Lng: 106.6536}
 )
 
-// routesServer answers like the Routes API and records the last request.
-type routesServer struct {
-	status int
-	body   string
-	header http.Header
-	req    map[string]any
-}
-
-func (s *routesServer) start(t *testing.T) *maps.RoutesClient {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.header = r.Header.Clone()
-		_ = json.NewDecoder(r.Body).Decode(&s.req)
-		w.WriteHeader(s.status)
-		_, _ = w.Write([]byte(s.body))
-	}))
-	t.Cleanup(srv.Close)
-	return maps.NewRoutesClient(testAPIKey, srv.URL, srv.Client())
-}
-
 func TestComputeRoute_OK(t *testing.T) {
-	s := &routesServer{status: http.StatusOK,
+	s := &googleServer{status: http.StatusOK,
 		body: `{"routes":[{"distanceMeters":12404,"duration":"1651s","polyline":{"encodedPolyline":"rfme@cwpjS"}}]}`}
-	client := s.start(t)
+	client := s.startRoutes(t)
 
 	route, err := client.ComputeRoute(context.Background(), pickup, destination, model.VehicleTypeCar)
 
@@ -63,8 +40,8 @@ func TestComputeRoute_OK(t *testing.T) {
 }
 
 func TestComputeRoute_MotorbikeUsesTwoWheeler(t *testing.T) {
-	s := &routesServer{status: http.StatusOK, body: `{"routes":[{"distanceMeters":10,"duration":"5s"}]}`}
-	client := s.start(t)
+	s := &googleServer{status: http.StatusOK, body: `{"routes":[{"distanceMeters":10,"duration":"5s"}]}`}
+	client := s.startRoutes(t)
 
 	route, err := client.ComputeRoute(context.Background(), pickup, destination, model.VehicleTypeMotorbike)
 
@@ -89,7 +66,7 @@ func TestComputeRoute_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client := (&routesServer{status: tt.status, body: tt.body}).start(t)
+			client := (&googleServer{status: tt.status, body: tt.body}).startRoutes(t)
 
 			_, err := client.ComputeRoute(context.Background(), pickup, destination, model.VehicleTypeCar)
 

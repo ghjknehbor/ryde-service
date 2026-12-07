@@ -37,6 +37,25 @@ var (
 	ErrNoRoute             = errors.New("no route found between pickup and destination")
 	ErrMapsUnavailable     = errors.New("maps service unavailable, please try again")
 	ErrActiveBookingExists = errors.New("you already have an active booking; finish or cancel it first")
+	ErrCannotCancelInTrip  = errors.New("the trip has started and can no longer be cancelled")
+
+	ErrTrackingClosed        = errors.New("this booking has ended; tracking is closed")
+	ErrLocationSharingClosed = errors.New("location sharing is only open while waiting for pickup; stop sending")
+	ErrImplausibleLocation   = errors.New("location jump is not plausible; the point was ignored")
+	ErrTooManyRequests       = errors.New("too many location updates; slow down")
+
+	ErrQueryTooShort = errors.New("search text needs at least 2 characters")
+	ErrPlaceNotFound = errors.New("place not found")
+
+	ErrDriverNotAccepted  = errors.New("no driver has accepted this booking yet")
+	ErrReservationExpired = errors.New("the 3 minutes to pay have passed and the driver was released; please find a driver again")
+	ErrAlreadyPaid        = errors.New("this booking is already paid")
+	ErrGatewayUnavailable = errors.New("payment service unavailable, please try again")
+	ErrInvalidSignature   = errors.New("notification signature is invalid")
+	ErrUnknownGateway     = errors.New("unknown payment gateway")
+	// ErrRefundRejected is a refund the gateway refused for good (method not refundable, amount
+	// wrong, window passed); retrying will not help, the team has to refund by hand.
+	ErrRefundRejected = errors.New("refund rejected by the payment gateway")
 )
 
 // SetupRequiredError is returned by login when the password is right but the authenticator

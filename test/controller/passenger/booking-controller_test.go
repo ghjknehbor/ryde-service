@@ -25,6 +25,7 @@ const (
 	driverID        = "3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 	nearbyPath      = bookingsPath + "/" + bookingID + "/nearby-drivers"
 	matchBookingURL = bookingsPath + "/" + bookingID + "/match"
+	cancelURL       = bookingsPath + "/" + bookingID + "/cancel"
 	createBody      = `{"pickup":{"place_id":"ChIJ_example_aeon_bsd","entrance_id":"ent_2","label":"Main Lobby",` +
 		`"lat":-6.30455,"lng":106.64372,"note":null},"destination":{"place_id":"ChIJ_example_ice_bsd",` +
 		`"label":"ICE BSD Hall 5","lat":-6.30121,"lng":106.6536},"vehicle_type":"car","passenger_count":2}`
@@ -42,6 +43,10 @@ type fakeBookings struct {
 	createIn    service.CreateBookingInput
 	matchIn     service.MatchInput
 	nearby      service.NearbyDrivers
+	bookingID   string              // the booking ID BookingDetail was asked for
+	detail      model.BookingDetail // returned by BookingDetail
+	cancelCalls int                 // how often Cancel was called
+	reason      *string             // the reason Cancel was given
 }
 
 func (f *fakeBookings) CreateDraft(_ context.Context, passengerID string, in service.CreateBookingInput) (service.DraftBooking, error) {
@@ -69,6 +74,17 @@ func (f *fakeBookings) Match(_ context.Context, passengerID, _ string, in servic
 	}, f.err
 }
 
+func (f *fakeBookings) BookingDetail(_ context.Context, passengerID, bookingID string) (model.BookingDetail, error) {
+	f.passengerID, f.bookingID = passengerID, bookingID
+	return f.detail, f.err
+}
+
+func (f *fakeBookings) Cancel(_ context.Context, passengerID, bookingID string, reason *string) (model.CancelResult, error) {
+	f.cancelCalls++
+	f.passengerID, f.bookingID, f.reason = passengerID, bookingID, reason
+	return model.CancelResult{BookingID: bookingID, Status: model.BookingStatusCancelled, Fee: 5000, Refund: 50600}, f.err
+}
+
 func andi() model.NearbyDriver {
 	rating := 4.8
 	return model.NearbyDriver{ID: driverID, FullName: "Andi Pratama", RatingAvg: &rating, VehicleMake: "Toyota",
@@ -87,6 +103,7 @@ func TestBookingRoutes_RequireAccessToken(t *testing.T) {
 		{http.MethodPost, bookingsPath, createBody},
 		{http.MethodGet, nearbyPath, ""},
 		{http.MethodPost, matchBookingURL, automaticBody},
+		{http.MethodPost, cancelURL, ""},
 	} {
 		rec := ct.DoRequestWithToken(router, r.method, r.path, r.body, "wrong-token")
 		ct.AssertResponse(t, rec, http.StatusUnauthorized, `"code":"UNAUTHORIZED"`)
@@ -160,6 +177,8 @@ func TestBookingErrors(t *testing.T) {
 		{"driver taken", model.ErrDriverUnavailable, http.StatusConflict, "DRIVER_UNAVAILABLE"},
 		{"nobody nearby", model.ErrNoDriverAvailable, http.StatusConflict, "NO_DRIVER_AVAILABLE"},
 		{"another booking active", model.ErrActiveBookingExists, http.StatusConflict, "ACTIVE_BOOKING_EXISTS"},
+		{"trip started", model.ErrCannotCancelInTrip, http.StatusConflict, "CANNOT_CANCEL_IN_TRIP"},
+		{"bad cancel reason", model.ErrInvalidInput, http.StatusBadRequest, "VALIDATION_ERROR"},
 		{"unexpected", errors.New("db down"), http.StatusInternalServerError, "INTERNAL_ERROR"},
 	}
 	for _, tt := range tests {
@@ -169,6 +188,7 @@ func TestBookingErrors(t *testing.T) {
 				{http.MethodPost, bookingsPath, createBody},
 				{http.MethodGet, nearbyPath, ""},
 				{http.MethodPost, matchBookingURL, automaticBody},
+				{http.MethodPost, cancelURL, ""},
 			} {
 				rec := ct.DoRequestWithToken(router, r.method, r.path, r.body, validAccess)
 				ct.AssertResponse(t, rec, tt.wantStatus, `"code":"`+tt.wantCode+`"`)
@@ -246,6 +266,54 @@ func TestMatch_BindingErrors(t *testing.T) {
 			rec := ct.DoRequestWithToken(newBookingRouter(&fakeBookings{}), http.MethodPost, matchBookingURL, tt.body, validAccess)
 
 			ct.AssertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
+		})
+	}
+}
+
+func TestCancel_WithoutBody(t *testing.T) {
+	uc := &fakeBookings{}
+
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodPost, cancelURL, "", validAccess)
+
+	ct.AssertResponse(t, rec, http.StatusOK,
+		`{"booking_id":"`+bookingID+`","status":"cancelled","fee":5000,"refund":50600}`)
+	if uc.passengerID != testUserID || uc.bookingID != bookingID || uc.reason != nil {
+		t.Errorf("use case got %s, %s, reason %v; want the caller, the path booking and no reason",
+			uc.passengerID, uc.bookingID, uc.reason)
+	}
+}
+
+func TestCancel_PassesReason(t *testing.T) {
+	uc := &fakeBookings{}
+
+	rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodPost, cancelURL, `{"reason":"unsafe_situation"}`, validAccess)
+
+	ct.AssertResponse(t, rec, http.StatusOK, `"status":"cancelled"`)
+	if uc.reason == nil || *uc.reason != "unsafe_situation" {
+		t.Errorf("reason = %v, want unsafe_situation", uc.reason)
+	}
+}
+
+func TestCancel_BindingErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{name: "not JSON", body: `{"reason":`, wantBody: `"code":"VALIDATION_ERROR"`},
+		{name: "reason not a string", body: `{"reason":5}`, wantBody: `"code":"VALIDATION_ERROR"`},
+		{name: "reason too long", body: `{"reason":"` + strings.Repeat("x", 51) + `"}`, wantBody: "reason fails max=50"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uc := &fakeBookings{}
+
+			rec := ct.DoRequestWithToken(newBookingRouter(uc), http.MethodPost, cancelURL, tt.body, validAccess)
+
+			ct.AssertResponse(t, rec, http.StatusBadRequest, tt.wantBody)
+			if uc.cancelCalls != 0 {
+				t.Errorf("Cancel called %d times, want 0", uc.cancelCalls)
+			}
 		})
 	}
 }

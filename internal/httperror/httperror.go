@@ -23,34 +23,47 @@ import (
 
 // Error codes of the API contracts.
 const (
-	codeValidationError    = "VALIDATION_ERROR"
-	codeWeakPassword       = "WEAK_PASSWORD"
-	codeEmailTaken         = "EMAIL_TAKEN"
-	codePhoneTaken         = "PHONE_TAKEN"
-	codePlateTaken         = "PLATE_TAKEN"
-	codeNotFound           = "NOT_FOUND"
-	codeInvalidCredentials = "INVALID_CREDENTIALS"
-	codeTOTPSetupRequired  = "TOTP_SETUP_REQUIRED"
-	codeAccountLocked      = "ACCOUNT_LOCKED"
-	codeInvalidCode        = "INVALID_CODE"
-	codeMFATokenExpired    = "MFA_TOKEN_EXPIRED"
-	codeInvalidSetupToken  = "INVALID_SETUP_TOKEN"
-	codeTOTPAlreadyEnabled = "TOTP_ALREADY_ENABLED"
-	codeTooManyAttempts    = "TOO_MANY_ATTEMPTS"
-	codeTokenRevoked       = "TOKEN_REVOKED"
-	codeUnauthorized       = "UNAUTHORIZED"
-	codeBookingNotFound    = "BOOKING_NOT_FOUND"
-	codeInvalidStatus      = "INVALID_STATUS"
-	codeDriverUnavailable  = "DRIVER_UNAVAILABLE"
-	codeNoDriverAvailable  = "NO_DRIVER_AVAILABLE"
-	codeTooManyPassengers  = "TOO_MANY_PASSENGERS"
-	codeNoRoute            = "NO_ROUTE"
-	codeMapsUnavailable    = "MAPS_UNAVAILABLE"
-	codeActiveBooking      = "ACTIVE_BOOKING_EXISTS"
-	codeInternalError      = "INTERNAL_ERROR"
+	codeValidationError     = "VALIDATION_ERROR"
+	codeWeakPassword        = "WEAK_PASSWORD"
+	codeEmailTaken          = "EMAIL_TAKEN"
+	codePhoneTaken          = "PHONE_TAKEN"
+	codePlateTaken          = "PLATE_TAKEN"
+	codeNotFound            = "NOT_FOUND"
+	codeInvalidCredentials  = "INVALID_CREDENTIALS"
+	codeTOTPSetupRequired   = "TOTP_SETUP_REQUIRED"
+	codeAccountLocked       = "ACCOUNT_LOCKED"
+	codeInvalidCode         = "INVALID_CODE"
+	codeMFATokenExpired     = "MFA_TOKEN_EXPIRED"
+	codeInvalidSetupToken   = "INVALID_SETUP_TOKEN"
+	codeTOTPAlreadyEnabled  = "TOTP_ALREADY_ENABLED"
+	codeTooManyAttempts     = "TOO_MANY_ATTEMPTS"
+	codeTokenRevoked        = "TOKEN_REVOKED"
+	codeUnauthorized        = "UNAUTHORIZED"
+	codeBookingNotFound     = "BOOKING_NOT_FOUND"
+	codeInvalidStatus       = "INVALID_STATUS"
+	codeDriverUnavailable   = "DRIVER_UNAVAILABLE"
+	codeNoDriverAvailable   = "NO_DRIVER_AVAILABLE"
+	codeTooManyPassengers   = "TOO_MANY_PASSENGERS"
+	codeNoRoute             = "NO_ROUTE"
+	codeMapsUnavailable     = "MAPS_UNAVAILABLE"
+	codeActiveBooking       = "ACTIVE_BOOKING_EXISTS"
+	codeCannotCancelInTrip  = "CANNOT_CANCEL_IN_TRIP"
+	codeTrackingClosed      = "TRACKING_CLOSED"
+	codeSharingClosed       = "LOCATION_SHARING_CLOSED"
+	codeImplausibleLocation = "IMPLAUSIBLE_LOCATION"
+	codeTooManyRequests     = "TOO_MANY_REQUESTS"
+	codeGatewayUnavailable  = "GATEWAY_UNAVAILABLE"
+	codeDriverNotAccepted   = "DRIVER_NOT_ACCEPTED"
+	codeReservationExpired  = "RESERVATION_EXPIRED"
+	codeAlreadyPaid         = "ALREADY_PAID"
+	codeInvalidSignature    = "INVALID_SIGNATURE"
+	codeQueryTooShort       = "QUERY_TOO_SHORT"
+	codePlaceNotFound       = "PLACE_NOT_FOUND"
+	codeInternalError       = "INTERNAL_ERROR"
 
-	msgInternalError = "internal server error"
-	msgMalformedBody = "request body is not valid JSON or a field has the wrong type"
+	msgInternalError  = "internal server error"
+	msgMalformedBody  = "request body is not valid JSON or a field has the wrong type"
+	msgMalformedQuery = "a query parameter has the wrong type"
 
 	jsonTag     = "json"
 	jsonTagSkip = "-"
@@ -81,7 +94,7 @@ type errorSpec struct {
 
 // upstreamErrors wrap failures of other systems (network errors, upstream status codes). The
 // client gets only the sentinel's message; the full error goes to the log for operations.
-var upstreamErrors = []error{model.ErrMapsUnavailable}
+var upstreamErrors = []error{model.ErrMapsUnavailable, model.ErrGatewayUnavailable}
 
 // errorSpecs maps domain errors to responses. Order does not matter: every domain error matches
 // at most one sentinel.
@@ -110,6 +123,19 @@ var errorSpecs = []errorSpec{
 	{model.ErrNoRoute, http.StatusUnprocessableEntity, codeNoRoute},
 	{model.ErrMapsUnavailable, http.StatusServiceUnavailable, codeMapsUnavailable},
 	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
+	{model.ErrCannotCancelInTrip, http.StatusConflict, codeCannotCancelInTrip},
+	{model.ErrTrackingClosed, http.StatusConflict, codeTrackingClosed},
+	{model.ErrLocationSharingClosed, http.StatusConflict, codeSharingClosed},
+	{model.ErrImplausibleLocation, http.StatusUnprocessableEntity, codeImplausibleLocation},
+	{model.ErrTooManyRequests, http.StatusTooManyRequests, codeTooManyRequests},
+	{model.ErrGatewayUnavailable, http.StatusBadGateway, codeGatewayUnavailable},
+	{model.ErrDriverNotAccepted, http.StatusConflict, codeDriverNotAccepted},
+	{model.ErrReservationExpired, http.StatusConflict, codeReservationExpired},
+	{model.ErrAlreadyPaid, http.StatusConflict, codeAlreadyPaid},
+	{model.ErrInvalidSignature, http.StatusUnauthorized, codeInvalidSignature},
+	{model.ErrUnknownGateway, http.StatusNotFound, codeNotFound},
+	{model.ErrQueryTooShort, http.StatusBadRequest, codeQueryTooShort},
+	{model.ErrPlaceNotFound, http.StatusNotFound, codePlaceNotFound},
 }
 
 // Write writes err in the contract error envelope with its default status and aborts the request.
@@ -160,14 +186,26 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 // request. The message names the JSON fields and rules that failed, never Go types or parser
 // internals.
 func WriteBinding(c *gin.Context, err error) {
-	c.AbortWithStatusJSON(http.StatusBadRequest,
-		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: bindingErrorMessage(err)}})
+	writeBindingMessage(c, bindingErrorMessage(err, msgMalformedBody))
 }
 
-func bindingErrorMessage(err error) string {
+// WriteQueryBinding is WriteBinding for query parameters (ShouldBindQuery): the same field
+// messages, and a message about the query instead of the body when a value cannot be parsed.
+func WriteQueryBinding(c *gin.Context, err error) {
+	writeBindingMessage(c, bindingErrorMessage(err, msgMalformedQuery))
+}
+
+func writeBindingMessage(c *gin.Context, message string) {
+	c.AbortWithStatusJSON(http.StatusBadRequest,
+		dto.ErrorResponse{Error: dto.ErrorBody{Code: codeValidationError, Message: message}})
+}
+
+// bindingErrorMessage names the fields and rules that failed, or returns malformed when the
+// input could not be parsed at all.
+func bindingErrorMessage(err error, malformed string) string {
 	var fieldErrs validator.ValidationErrors
 	if !errors.As(err, &fieldErrs) {
-		return msgMalformedBody
+		return malformed
 	}
 	problems := make([]string, 0, len(fieldErrs))
 	for _, fe := range fieldErrs {

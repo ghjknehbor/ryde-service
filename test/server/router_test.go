@@ -10,6 +10,7 @@ import (
 
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
+	"ryde-service/internal/controller/system"
 	"ryde-service/internal/server"
 )
 
@@ -17,13 +18,7 @@ import (
 // reached with the full body; reading stops at the cap and the request is answered as a validation
 // error.
 func TestNewRouter_RejectsOversizedBody(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	router := server.NewRouter(server.Controllers{
-		PassengerAuth:    passenger.NewAuthController(nil, nil),
-		PassengerBooking: passenger.NewBookingController(nil, nil),
-		PassengerProfile: passenger.NewProfileController(nil),
-		DriverAuth:       driver.NewAuthController(nil, nil),
-	})
+	router := newRouter()
 	body := `{"identifier":"` + strings.Repeat("a", 70<<10) + `","password":"x"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/passenger/auth/login", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -34,4 +29,54 @@ func TestNewRouter_RejectsOversizedBody(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"VALIDATION_ERROR"`) {
 		t.Errorf("status = %d, body %s; want 400 VALIDATION_ERROR", rec.Code, rec.Body)
 	}
+}
+
+func TestNewRouter_MountsBookingPaymentPlacesAndTrackingRoutes(t *testing.T) {
+	mounted := map[string]bool{}
+	for _, r := range newRouter().Routes() {
+		mounted[r.Method+" "+r.Path] = true
+	}
+
+	for _, want := range []string{
+		"POST /api/v1/bookings/:booking_id/cancel",
+		"POST /api/v1/bookings/:booking_id/payment",
+		"POST /api/v1/webhooks/payments/:gateway",
+		"GET /api/v1/places/search",
+		"GET /api/v1/places/:place_id/entrances",
+		"GET /api/v1/bookings/:booking_id",
+		"GET /api/v1/bookings/:booking_id/tracking",
+		"POST /api/v1/bookings/:booking_id/passenger-location",
+	} {
+		if !mounted[want] {
+			t.Errorf("route %s not mounted", want)
+		}
+	}
+}
+
+func TestNewRouter_WebhookIsBodyCapped(t *testing.T) {
+	body := `{"order_id":"` + strings.Repeat("a", 70<<10) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments/midtrans", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	newRouter().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (body over the 64 KiB cap never reaches the service)", rec.Code)
+	}
+}
+
+// newRouter mounts every controller without dependencies: enough to inspect routes and middleware.
+func newRouter() *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	return server.NewRouter(server.Controllers{
+		PassengerAuth:     passenger.NewAuthController(nil, nil),
+		PassengerBooking:  passenger.NewBookingController(nil, nil),
+		PassengerProfile:  passenger.NewProfileController(nil),
+		PassengerPayment:  passenger.NewPaymentController(nil, nil),
+		PassengerPlaces:   passenger.NewPlacesController(nil, nil),
+		PassengerTracking: passenger.NewTrackingController(nil, nil),
+		DriverAuth:        driver.NewAuthController(nil, nil),
+		PaymentWebhook:    system.NewPaymentWebhookController(nil),
+	})
 }

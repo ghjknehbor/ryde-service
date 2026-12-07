@@ -1,17 +1,17 @@
-// Package maps calls Google Maps Platform. Only the fields the service needs are requested
-// (field masks), and the API key travels in a header, so it never shows up in URLs or logs.
+// Package maps calls Google Maps Platform (Routes, Places, Geocoding destinations) and builds
+// Street View image links. Only the fields the service needs are requested (field masks), and
+// the API key travels in a header, so it never shows up in URLs or logs. The one exception is the
+// Street View image link handed to the app, which carries its own restricted key and a signature.
 package maps
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"time"
 
+	"ryde-service/internal/httpclient"
 	"ryde-service/internal/model"
 )
 
@@ -19,16 +19,11 @@ const (
 	// DefaultRoutesEndpoint is the Routes API computeRoutes method.
 	DefaultRoutesEndpoint = "https://routes.googleapis.com/directions/v2:computeRoutes"
 
-	apiKeyHeader    = "X-Goog-Api-Key"
-	fieldMaskHeader = "X-Goog-FieldMask"
-	routeFieldMask  = "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline"
-	contentTypeJSON = "application/json"
+	routeFieldMask = "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline"
+	routesAPI      = "routes api"
 
 	travelModeDrive     = "DRIVE"
 	travelModeTwoWheels = "TWO_WHEELER"
-
-	requestTimeout   = 5 * time.Second
-	maxResponseBytes = 1 << 20 // a single route with polyline is far below this
 
 	metersPerKM      = 1000.0
 	secondsPerMinute = 60.0
@@ -50,12 +45,7 @@ func NewRoutesClient(apiKey, endpoint string, httpClient *http.Client) *RoutesCl
 	if endpoint == "" {
 		endpoint = DefaultRoutesEndpoint
 	}
-	client := http.Client{Timeout: requestTimeout}
-	if httpClient != nil {
-		client = *httpClient
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &RoutesClient{apiKey: apiKey, endpoint: endpoint, http: &client}
+	return &RoutesClient{apiKey: apiKey, endpoint: endpoint, http: httpclient.New(requestTimeout, httpClient)}
 }
 
 type latLng struct {
@@ -89,37 +79,20 @@ type computeRoutesResponse struct {
 // It returns model.ErrNoRoute when Google finds no route, and an error wrapping
 // model.ErrMapsUnavailable when Google cannot be reached or answers with an error.
 func (c *RoutesClient) ComputeRoute(ctx context.Context, origin, destination model.LatLng, vehicleType model.VehicleType) (model.Route, error) {
-	body, err := json.Marshal(computeRoutesRequest{
-		Origin:      newWaypoint(origin),
-		Destination: newWaypoint(destination),
-		TravelMode:  travelMode(vehicleType),
-	})
-	if err != nil {
-		return model.Route{}, fmt.Errorf("maps: encode route request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return model.Route{}, fmt.Errorf("maps: build route request: %w", err)
-	}
-	req.Header.Set("Content-Type", contentTypeJSON)
-	req.Header.Set(apiKeyHeader, c.apiKey)
-	req.Header.Set(fieldMaskHeader, routeFieldMask)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return model.Route{}, fmt.Errorf("%w: %w", model.ErrMapsUnavailable, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		// The body can echo request details; only the status is kept. Draining it lets the
-		// connection be reused. A 3xx lands here too, since redirects are not followed.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		return model.Route{}, fmt.Errorf("%w: routes api answered %d", model.ErrMapsUnavailable, resp.StatusCode)
-	}
-
 	var decoded computeRoutesResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&decoded); err != nil {
-		return model.Route{}, fmt.Errorf("%w: decode routes answer: %w", model.ErrMapsUnavailable, err)
+	err := doGoogle(ctx, c.http, c.apiKey, googleCall{
+		api:       routesAPI,
+		method:    http.MethodPost,
+		url:       c.endpoint,
+		fieldMask: routeFieldMask,
+		body: computeRoutesRequest{
+			Origin:      newWaypoint(origin),
+			Destination: newWaypoint(destination),
+			TravelMode:  travelMode(vehicleType),
+		},
+	}, &decoded)
+	if err != nil {
+		return model.Route{}, err
 	}
 	if len(decoded.Routes) == 0 {
 		return model.Route{}, model.ErrNoRoute
