@@ -1,5 +1,11 @@
 package dto
 
+import (
+	"ryde-service/internal/model"
+	"time"
+	"uuid"
+)
+
 // RegisterDriverRequest is the body of POST /api/v1/driver/auth/register.
 type RegisterDriverRequest struct {
 	AccountRequest
@@ -34,4 +40,36 @@ type RegisterDriverResponse struct {
 	Status              string `json:"status"`
 	SetupToken          string `json:"setup_token"`
 	SetupTokenExpiresIn int    `json:"setup_token_expires_in"`
+}
+
+// Request body of Driver Availability
+type AvailabilityRequestDto struct {
+	Online *bool `json:"online" binding:"required"`
+}
+
+// Response body of Driver Availability
+type AvailabilityResponseDto struct {
+	Online             *bool                    `json:"online"`
+	DriverAvailability model.DriverAvailability `json:"driver_status"`
+	Since              time.Time                `json:"since"`
+}
+
+// Request body of Location Update
+type LocationUpdateRequestDto struct {
+	DriverID   uuid.UUID
+	Lat        float64   `json:"lat" binding:"required"`
+	Long       float64   `json:"lng" binding:"required"`
+	Heading    *int64    `json:"heading"`
+	Speed      *float64  `json:"speed_kmh"`
+	RecordedOn time.Time `json:"recorded_at" binding:"required"`
+}
+
+// Response body of Get Status
+type DriverStatusResponseDto struct {
+	DriverAvailability model.DriverAvailability `json:"driver_status"`
+	Since              *time.Time               `json:"since"`
+	OfferID            *uuid.UUID               `json:"offer_id,omitempty"`
+	OfferExpiry        *time.Time               `json:"offer_expires_at,omitempty"`
+	BookingID          *uuid.UUID               `json:"booking_id,omitempty"`
+	PaymentDueBy       *time.Time               `json:"payment_due_by,omitempty"`
 }

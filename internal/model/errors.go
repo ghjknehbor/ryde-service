@@ -62,6 +62,13 @@ var (
 	// ErrRefundRejected is a refund the gateway refused for good (method not refundable, amount
 	// wrong, window passed); retrying will not help, the team has to refund by hand.
 	ErrRefundRejected = errors.New("refund rejected by the payment gateway")
+
+	ErrDriverNotFound      = errors.New("driver not found")
+	ErrDriverSuspended     = errors.New("driver is suspended")
+	ErrDriverOffline       = errors.New("driver offline")
+	ErrPendingOffer        = errors.New("driver has a pending offer")
+	ErrActiveBooking       = errors.New("driver has an active booking")
+	ErrDriverInvalidStatus = errors.New("driver status cannot be toggled")
 )
 
 // SetupRequiredError is returned by login when the password is right but the authenticator
