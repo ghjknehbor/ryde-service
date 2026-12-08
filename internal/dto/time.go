@@ -18,6 +18,15 @@ func FormatTime(t *time.Time) string {
 	return t.In(wib).Format(time.RFC3339)
 }
 
+// FormatDate writes the calendar date of a time in WIB (YYYY-MM-DD), as the contracts' format: date
+// fields do; the zero time gives "".
+func FormatDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(wib).Format(time.DateOnly)
+}
+
 // OptionalTime is FormatTime for nullable JSON fields.
 func OptionalTime(t *time.Time) *string {
 	if t == nil {

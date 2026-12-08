@@ -48,6 +48,10 @@ const (
 	codeMapsUnavailable     = "MAPS_UNAVAILABLE"
 	codeActiveBooking       = "ACTIVE_BOOKING_EXISTS"
 	codeCannotCancelInTrip  = "CANNOT_CANCEL_IN_TRIP"
+	codeBookingNotCompleted = "BOOKING_NOT_COMPLETED"
+	codeAlreadyRated        = "ALREADY_RATED"
+	codeRatingWindowClosed  = "RATING_WINDOW_CLOSED"
+	codeReceiptNotReady     = "RECEIPT_NOT_READY"
 	codeTrackingClosed      = "TRACKING_CLOSED"
 	codeSharingClosed       = "LOCATION_SHARING_CLOSED"
 	codeImplausibleLocation = "IMPLAUSIBLE_LOCATION"
@@ -124,6 +128,10 @@ var errorSpecs = []errorSpec{
 	{model.ErrMapsUnavailable, http.StatusServiceUnavailable, codeMapsUnavailable},
 	{model.ErrActiveBookingExists, http.StatusConflict, codeActiveBooking},
 	{model.ErrCannotCancelInTrip, http.StatusConflict, codeCannotCancelInTrip},
+	{model.ErrBookingNotCompleted, http.StatusConflict, codeBookingNotCompleted},
+	{model.ErrAlreadyRated, http.StatusConflict, codeAlreadyRated},
+	{model.ErrRatingWindowClosed, http.StatusConflict, codeRatingWindowClosed},
+	{model.ErrReceiptNotReady, http.StatusConflict, codeReceiptNotReady},
 	{model.ErrTrackingClosed, http.StatusConflict, codeTrackingClosed},
 	{model.ErrLocationSharingClosed, http.StatusConflict, codeSharingClosed},
 	{model.ErrImplausibleLocation, http.StatusUnprocessableEntity, codeImplausibleLocation},

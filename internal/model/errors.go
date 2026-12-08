@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -43,6 +44,11 @@ var (
 	ErrLocationSharingClosed = errors.New("location sharing is only open while waiting for pickup; stop sending")
 	ErrImplausibleLocation   = errors.New("location jump is not plausible; the point was ignored")
 	ErrTooManyRequests       = errors.New("too many location updates; slow down")
+
+	ErrBookingNotCompleted = errors.New("the trip is not completed yet")
+	ErrAlreadyRated        = errors.New("you have already rated this trip")
+	ErrRatingWindowClosed  = fmt.Errorf("a trip can only be rated within %g hours of completion", RatingWindow.Hours())
+	ErrReceiptNotReady     = errors.New("the receipt is ready once the booking is completed or cancelled")
 
 	ErrQueryTooShort = errors.New("search text needs at least 2 characters")
 	ErrPlaceNotFound = errors.New("place not found")

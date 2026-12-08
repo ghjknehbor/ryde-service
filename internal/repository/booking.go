@@ -372,9 +372,11 @@ func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.Ride
 
 // Driver of a booking as the passenger sees them (model.BookingDriver). Queries select
 // bookingDriverColumns, may add columns of their own, then use bookingDriverFrom and scan with
-// scanBookingDriver. The vehicle is joined by driver, not by bookings.vehicle_id: paid assignment
-// (assignPaidBooking) sets vehicle_id from the same join, so both name the same row while
-// vehicles.driver_id is UNIQUE (one vehicle per driver). Switch to vehicle_id here if that changes.
+// scanBookingDriver. For live bookings the vehicle is joined by driver, not by bookings.vehicle_id:
+// paid assignment (assignPaidBooking) sets vehicle_id from the same join, so both name the same row
+// while vehicles.driver_id is UNIQUE (one vehicle per driver). Switch to vehicle_id here if that
+// changes. The receipt of a finished booking already joins by vehicle_id (receiptDriver in
+// after_trip.go): it must keep showing the vehicle of that trip.
 const (
 	bookingDriverColumns = `d.id, d.full_name, d.rating_avg::float8, d.profile_photo_url,
 		v.make, v.model, v.colour, v.plate_number`

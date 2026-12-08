@@ -182,6 +182,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 	paymentService := service.NewPaymentService(paymentRepo, midtrans, nil)
 
 	trackingService := service.NewTrackingService(repository.NewTrackingRepository(pool), fieldCipher, nil)
+	afterTripService := service.NewAfterTripService(repository.NewAfterTripRepository(pool), nil)
 
 	placeService, err := newPlaceService(cfg)
 	if err != nil {
@@ -189,14 +190,15 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 	}
 
 	return server.Controllers{
-			PassengerAuth:     passenger.NewAuthController(passengerService, passengerAuth),
-			PassengerBooking:  passenger.NewBookingController(bookingService, passengerAuth),
-			PassengerProfile:  passenger.NewProfileController(passengerService),
-			PassengerPayment:  passenger.NewPaymentController(paymentService, passengerAuth),
-			PassengerPlaces:   passenger.NewPlacesController(placeService, passengerAuth),
-			PassengerTracking: passenger.NewTrackingController(trackingService, passengerAuth),
-			DriverAuth:        driver.NewAuthController(driverService, driverAuth),
-			PaymentWebhook:    system.NewPaymentWebhookController(paymentService),
+			PassengerAuth:      passenger.NewAuthController(passengerService, passengerAuth),
+			PassengerBooking:   passenger.NewBookingController(bookingService, passengerAuth),
+			PassengerProfile:   passenger.NewProfileController(passengerService),
+			PassengerPayment:   passenger.NewPaymentController(paymentService, passengerAuth),
+			PassengerPlaces:    passenger.NewPlacesController(placeService, passengerAuth),
+			PassengerTracking:  passenger.NewTrackingController(trackingService, passengerAuth),
+			PassengerAfterTrip: passenger.NewAfterTripController(afterTripService, passengerAuth),
+			DriverAuth:         driver.NewAuthController(driverService, driverAuth),
+			PaymentWebhook:     system.NewPaymentWebhookController(paymentService),
 		}, []worker{
 			service.NewOfferExpiryWorker(bookingRepo, nil),
 			service.NewRefundWorker(paymentRepo, midtrans, nil),

@@ -1,5 +1,7 @@
 package model
 
+import "slices"
+
 // The Go side of every PostgreSQL enum in migrations/0001_init_schema.sql.
 // test/model/enums_test.go checks that each list matches its CREATE TYPE exactly.
 
@@ -82,6 +84,18 @@ const (
 	BookingStatusNoDriver       BookingStatus = "no_driver"
 	BookingStatusCancelled      BookingStatus = "cancelled"
 )
+
+// bookingStatuses lists every BookingStatus, in the order of enum booking_status.
+var bookingStatuses = []BookingStatus{
+	BookingStatusDraft, BookingStatusOffering, BookingStatusDriverAccepted, BookingStatusAssigned,
+	BookingStatusArrived, BookingStatusInTrip, BookingStatusCompleted, BookingStatusExpired,
+	BookingStatusNoDriver, BookingStatusCancelled,
+}
+
+// Valid reports whether s is one of the booking statuses of enum booking_status.
+func (s BookingStatus) Valid() bool {
+	return slices.Contains(bookingStatuses, s)
+}
 
 // ActorType is who caused an event (enum actor_type). Lower case in the database,
 // unlike Role, which is the JWT claim.
