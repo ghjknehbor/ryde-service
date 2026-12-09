@@ -62,6 +62,17 @@ var (
 	// ErrRefundRejected is a refund the gateway refused for good (method not refundable, amount
 	// wrong, window passed); retrying will not help, the team has to refund by hand.
 	ErrRefundRejected = errors.New("refund rejected by the payment gateway")
+
+	ErrDriverNotFound  = errors.New("driver not found")
+	ErrDriverSuspended = errors.New("your driver account is suspended; contact support")
+	ErrDriverOffline   = errors.New("you are offline; go online first")
+	ErrPendingOffer    = errors.New("you have an unanswered offer; accept or reject it first")
+	ErrActiveBooking   = errors.New("you can't go offline while a booking is waiting for payment or in progress")
+
+	ErrOfferNotFound        = errors.New("offer not found")
+	ErrOfferExpired         = errors.New("the time to answer this offer has run out")
+	ErrOfferWithdrawn       = errors.New("this offer was withdrawn: the passenger cancelled or the booking expired")
+	ErrOfferAlreadyAnswered = errors.New("this offer was already accepted or rejected")
 )
 
 // SetupRequiredError is returned by login when the password is right but the authenticator

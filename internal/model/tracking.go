@@ -80,8 +80,14 @@ func CheckPassengerLocation(last *StoredPassengerLocation, next PassengerLocatio
 	if deviceGap <= 0 {
 		return ErrImplausibleLocation
 	}
-	if DistanceKM(last.Point, next.Point)/min(deviceGap, serverGap).Hours() > MaxPlausibleSpeedKMH {
+	if ImplausibleJump(last.Point, next.Point, min(deviceGap, serverGap)) {
 		return ErrImplausibleLocation
 	}
 	return nil
+}
+
+// ImplausibleJump reports whether moving from one point to another within gap is faster than
+// MaxPlausibleSpeedKMH. The one home of the speed rule for passenger and driver locations.
+func ImplausibleJump(from, to LatLng, gap time.Duration) bool {
+	return DistanceKM(from, to)/gap.Hours() > MaxPlausibleSpeedKMH
 }

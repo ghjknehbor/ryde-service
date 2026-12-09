@@ -6,7 +6,6 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -33,15 +32,7 @@ func assignPaid(t *testing.T, pool *pgxpool.Pool, b model.Booking, driverID stri
 	if _, err := pool.Exec(ctx, `UPDATE drivers SET availability = 'on_booking' WHERE id = $1`, driverID); err != nil {
 		t.Fatalf("driver on booking: %v", err)
 	}
-	const pay = `
-		INSERT INTO payments (booking_id, gateway, gateway_ref, method, amount, status, paid_at)
-		VALUES ($1, 'midtrans', $2, 'gopay', $3, 'paid', $4)
-		RETURNING id`
-	var paymentID string
-	if err := pool.QueryRow(ctx, pay, b.ID, fmt.Sprintf("%s-1", b.ID), b.FareTotal, assignedAt).Scan(&paymentID); err != nil {
-		t.Fatalf("insert payment: %v", err)
-	}
-	return paymentID
+	return payBooking(t, pool, b, assignedAt)
 }
 
 func cancelFeeOfBooking(t *testing.T, pool *pgxpool.Pool, b model.Booking) int64 {

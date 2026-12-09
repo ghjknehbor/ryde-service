@@ -30,6 +30,7 @@ const (
 
 	// ride_offers.withdraw_reason values.
 	withdrawPassengerCancelled = "passenger_cancelled"
+	withdrawBookingExpired     = "booking_expired"
 
 	// eligibleDriversQuery finds the drivers a booking may be offered to, nearest first.
 	// Distance and ETA follow model.DistanceKM and model.ETAMinutes; there is no spatial index, the
@@ -358,9 +359,7 @@ func cancelFeeOf(ctx context.Context, tx pgx.Tx, fareSettingID string) (int64, e
 // ride_offers_pending_booking_idx guarantees at most one.
 func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.RideOffer, error) {
 	const query = `SELECT ` + offerColumns + ` FROM ride_offers WHERE booking_id = $1 AND status = 'pending'`
-	var o model.RideOffer
-	err := tx.QueryRow(ctx, query, bookingID).Scan(&o.ID, &o.BookingID, &o.DriverID, &o.Status, &o.ETAToPickupMin,
-		&o.SentAt, &o.ExpiresAt, &o.AnsweredAt, &o.RejectReason, &o.WithdrawReason)
+	o, err := scanOffer(tx.QueryRow(ctx, query, bookingID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -368,6 +367,14 @@ func pendingOffer(ctx context.Context, tx pgx.Tx, bookingID string) (*model.Ride
 		return nil, err
 	}
 	return &o, nil
+}
+
+// scanOffer scans a row of offerColumns.
+func scanOffer(row pgx.Row) (model.RideOffer, error) {
+	var o model.RideOffer
+	err := row.Scan(&o.ID, &o.BookingID, &o.DriverID, &o.Status, &o.ETAToPickupMin, &o.SentAt, &o.ExpiresAt,
+		&o.AnsweredAt, &o.RejectReason, &o.WithdrawReason)
+	return o, err
 }
 
 // Driver of a booking as the passenger sees them (model.BookingDriver). Queries select
@@ -450,25 +457,39 @@ func (r *BookingRepository) expireOneOffer(ctx context.Context, now time.Time) (
 			return err
 		}
 		found = true
-
-		if _, err := tx.Exec(ctx, `UPDATE ride_offers SET status = 'expired' WHERE id = $1`, offerID); err != nil {
-			return err
-		}
-		if err := releaseDriver(ctx, tx, driverID, now, model.DriverAvailabilityOffered); err != nil {
-			return err
-		}
-		if status != model.BookingStatusOffering || method == nil || *method != model.MatchMethodManual {
-			return nil
-		}
-		const backToDraft = `
-			UPDATE bookings SET status = 'draft', match_last_result = 'driver_no_response', updated_at = $2
-			WHERE id = $1`
-		if _, err := tx.Exec(ctx, backToDraft, bookingID, now); err != nil {
-			return err
-		}
-		return insertEvent(ctx, tx, bookingID, &status, model.BookingStatusDraft, model.ActorTypeSystem, nil, now)
+		return expireOffer(ctx, tx, offerID, driverID, bookingID, status, method, now)
 	})
 	return found, err
+}
+
+// expireOffer ends a pending offer nobody answered in time, with the booking and offer already
+// locked: the offer becomes expired and its driver available again. A manual booking still
+// offering goes back to draft with match_last_result driver_no_response; an automatic booking stays
+// offering without a pending offer, for StalledAutomaticBookings to pick up. Shared by the offer
+// worker and by a driver answering too late (RideOfferRepository).
+func expireOffer(ctx context.Context, tx pgx.Tx, offerID, driverID, bookingID string, status model.BookingStatus,
+	method *model.MatchMethod, now time.Time) error {
+	if _, err := tx.Exec(ctx, `UPDATE ride_offers SET status = 'expired' WHERE id = $1`, offerID); err != nil {
+		return err
+	}
+	if err := releaseDriver(ctx, tx, driverID, now, model.DriverAvailabilityOffered); err != nil {
+		return err
+	}
+	if status != model.BookingStatusOffering || method == nil || *method != model.MatchMethodManual {
+		return nil
+	}
+	return backToDraft(ctx, tx, bookingID, status, model.MatchResultDriverNoResponse, model.ActorTypeSystem, nil, now)
+}
+
+// backToDraft returns an offering manual booking to draft with the reason in match_last_result, so
+// the passenger picks another driver.
+func backToDraft(ctx context.Context, tx pgx.Tx, bookingID string, from model.BookingStatus, result model.MatchResult,
+	actor model.ActorType, actorID *string, now time.Time) error {
+	const query = `UPDATE bookings SET status = 'draft', match_last_result = $2, updated_at = $3 WHERE id = $1`
+	if _, err := tx.Exec(ctx, query, bookingID, string(result), now); err != nil {
+		return err
+	}
+	return insertEvent(ctx, tx, bookingID, &from, model.BookingStatusDraft, actor, actorID, now)
 }
 
 // StalledAutomaticBookings returns up to limit automatic bookings in offering with no pending

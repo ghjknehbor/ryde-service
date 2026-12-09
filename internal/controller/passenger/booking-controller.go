@@ -168,8 +168,8 @@ func (ctrl *BookingController) cancel(c *gin.Context) {
 func bookingDetailResponse(d model.BookingDetail) dto.BookingDetailResponse {
 	b := d.Booking
 	matching := dto.MatchingResponse{
-		Method:     optionalString(b.MatchMethod),
-		LastResult: optionalString(b.MatchLastResult),
+		Method:     dto.OptionalString(b.MatchMethod),
+		LastResult: dto.OptionalString(b.MatchLastResult),
 	}
 	if d.PendingOffer != nil {
 		matching.OfferExpiresAt = dto.OptionalTime(&d.PendingOffer.ExpiresAt)
@@ -224,16 +224,6 @@ func bookingVehicleResponse(d model.BookingDriver) dto.BookingVehicleResponse {
 		VehicleResponse: dto.VehicleResponse{Make: d.VehicleMake, Model: d.VehicleModel, Colour: d.VehicleColour},
 		PlateNumber:     d.PlateNumber,
 	}
-}
-
-// optionalString turns a nullable string enum (*model.MatchMethod, *model.MatchResult) into a
-// nullable JSON string.
-func optionalString[T ~string](v *T) *string {
-	if v == nil {
-		return nil
-	}
-	s := string(*v)
-	return &s
 }
 
 func driverCard(d model.NearbyDriver) dto.DriverCard {
