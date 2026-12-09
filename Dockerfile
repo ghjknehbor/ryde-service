@@ -18,7 +18,7 @@ COPY --from=build /out/ryde-service /app/ryde-service
 # The photo directory belongs to the nonroot user (65532). A new named volume mounted here takes
 # over this owner, so the service can write photos without running as root.
 COPY --from=build --chown=65532:65532 /out/data /data
-ENV PROFILE_PHOTO_DIR=/data/profile-photos
+ENV PROFILE_PHOTO_DIR=/var/lib/profile-photos
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/app/ryde-service"]
