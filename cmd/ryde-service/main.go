@@ -167,7 +167,10 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 	}
 
 	passengerService := service.NewPassengerService(repository.NewPassengerRepository(pool), hasher, passengerAuth, nil)
-	driverService := service.NewDriverService(repository.NewDriverRepository(pool), hasher, fieldCipher, driverAuth, nil)
+	driverRepo := repository.NewDriverRepository(pool)
+	driverService := service.NewDriverService(driverRepo, hasher, fieldCipher, driverAuth, nil)
+	driverAvailabilityService := service.NewDriverAvailabilityService(driverRepo, nil)
+	rideOfferService := service.NewRideOfferService(repository.NewRideOfferRepository(pool), nil)
 	bookingRepo := repository.NewBookingRepository(pool)
 	bookingService := service.NewBookingService(bookingRepo, maps.NewRoutesClient(cfg.GoogleMapsAPIKey, "", nil), nil)
 
@@ -198,6 +201,8 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 			PassengerTracking:  passenger.NewTrackingController(trackingService, passengerAuth),
 			PassengerAfterTrip: passenger.NewAfterTripController(afterTripService, passengerAuth),
 			DriverAuth:         driver.NewAuthController(driverService, driverAuth),
+			DriverAvailability: driver.NewAvailabilityController(driverAvailabilityService, driverAuth),
+			DriverOffer:        driver.NewOfferController(rideOfferService, driverAuth),
 			PaymentWebhook:     system.NewPaymentWebhookController(paymentService),
 		}, []worker{
 			service.NewOfferExpiryWorker(bookingRepo, nil),

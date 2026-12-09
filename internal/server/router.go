@@ -31,6 +31,8 @@ type Controllers struct {
 	PassengerTracking  *passenger.TrackingController    // passenger_tracking.yaml, behind the passenger access token
 	PassengerAfterTrip *passenger.AfterTripController   // passenger_after_trip.yaml, behind the passenger access token
 	DriverAuth         *driver.AuthController           // driver_auth.yaml, bound to the DRIVER role
+	DriverAvailability *driver.AvailabilityController   // driver_availability.yaml, behind the driver access token
+	DriverOffer        *driver.OfferController          // driver_trip.yaml (offers), behind the driver access token
 	PaymentWebhook     *system.PaymentWebhookController // system_payment_webhook.yaml, signed by the gateway, no token
 }
 
@@ -52,6 +54,8 @@ func NewRouter(ctrl Controllers) *gin.Engine {
 	ctrl.PassengerTracking.RegisterRoutes(api)
 	ctrl.PassengerAfterTrip.RegisterRoutes(api)
 	ctrl.DriverAuth.RegisterRoutes(api)
+	ctrl.DriverAvailability.RegisterRoutes(api)
+	ctrl.DriverOffer.RegisterRoutes(api)
 	ctrl.PaymentWebhook.RegisterRoutes(api)
 
 	return router

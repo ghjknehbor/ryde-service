@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	// recorded_at must lie within [now - maxRecordedBehind, now + maxRecordedAhead]: the app sends
-	// live points every 10 s, so an older point is stale or back-dated (it would also stretch the
-	// time gap of the speed check), and a newer one is beyond clock skew.
+	// recorded_at must lie within [now - maxRecordedBehind, now + maxRecordedAhead]: the apps send
+	// live points every 5 s (driver) or 10 s (passenger), so an older point is stale or back-dated
+	// (it would also stretch the time gap of the speed check), and a newer one is beyond clock skew.
 	maxRecordedAhead  = time.Minute
 	maxRecordedBehind = 2 * time.Minute
 
@@ -130,16 +130,25 @@ func trackingETA(t model.Tracking) *int {
 }
 
 func validatePassengerLocation(in model.PassengerLocation, now time.Time) error {
-	if !validCoordinates(in.Point.Lat, in.Point.Lng) {
-		return errInvalidCoordinates()
+	if err := validateLivePoint(in.Point, in.RecordedAt, now); err != nil {
+		return err
 	}
 	if in.AccuracyM != nil && *in.AccuracyM < 0 {
 		return fmt.Errorf("%w: accuracy_m must not be negative", model.ErrInvalidInput)
 	}
-	if in.RecordedAt.After(now.Add(maxRecordedAhead)) {
+	return nil
+}
+
+// validateLivePoint checks a position sent live by an app (passenger or driver): valid coordinates
+// and a recorded_at within [now - maxRecordedBehind, now + maxRecordedAhead].
+func validateLivePoint(point model.LatLng, recordedAt, now time.Time) error {
+	if !validCoordinates(point.Lat, point.Lng) {
+		return errInvalidCoordinates()
+	}
+	if recordedAt.After(now.Add(maxRecordedAhead)) {
 		return fmt.Errorf("%w: recorded_at is in the future", model.ErrInvalidInput)
 	}
-	if in.RecordedAt.Before(now.Add(-maxRecordedBehind)) {
+	if recordedAt.Before(now.Add(-maxRecordedBehind)) {
 		return fmt.Errorf("%w: recorded_at is too old; send live positions only", model.ErrInvalidInput)
 	}
 	return nil

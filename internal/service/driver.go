@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"ryde-service/internal/dto"
 	"ryde-service/internal/model"
-	"ryde-service/internal/repository"
 )
 
 const (
@@ -57,8 +55,6 @@ type DriverStore interface {
 
 // DriverService implements the driver use cases.
 type DriverService struct {
-	driverRepo repository.DriverRepository
-
 	store       DriverStore
 	hasher      PasswordHasher
 	cipher      FieldEncrypter
@@ -121,49 +117,6 @@ func (s *DriverService) Register(ctx context.Context, in RegisterDriverInput) (R
 		return RegisteredDriver{}, err
 	}
 	return RegisteredDriver{Driver: driver, Vehicle: vehicle, SetupToken: setup}, nil
-}
-
-func (s *DriverService) ToggleAvail(ctx context.Context, id string) (*dto.AvailabilityResponseDto, error) {
-	driver, err := s.driverRepo.ToggleAvail(ctx, id)
-
-	if err != nil {
-		return nil, err
-	}
-
-	online := driver.DriverAvailability == model.DriverAvailabilityAvailable
-
-	return &dto.AvailabilityResponseDto{
-		Online:             &online,
-		DriverAvailability: driver.DriverAvailability,
-		Since:              driver.Since,
-	}, nil
-}
-
-func (s *DriverService) GetStatus(ctx context.Context, id string) (*dto.DriverStatusResponseDto, error) {
-	status, err := s.driverRepo.GetStatus(ctx, id)
-
-	if err != nil {
-		return nil, err
-	}
-
-	return &dto.DriverStatusResponseDto{
-		DriverAvailability: status.DriverAvailability,
-		Since:              status.Since,
-		OfferID:            status.OfferID,
-		OfferExpiry:        status.OfferExpiry,
-		BookingID:          status.BookingID,
-		PaymentDueBy:       status.PaymentDueBy,
-	}, nil
-}
-
-func (s *DriverService) PostLocation(ctx context.Context, req dto.LocationUpdateRequestDto) error {
-	err := s.driverRepo.PostLocation(ctx, req)
-
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
 // validateVehicle checks the vehicle rules of the schema (seats per type) and normalizes the plate.

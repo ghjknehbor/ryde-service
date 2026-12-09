@@ -63,6 +63,14 @@ const (
 	codeInvalidSignature    = "INVALID_SIGNATURE"
 	codeQueryTooShort       = "QUERY_TOO_SHORT"
 	codePlaceNotFound       = "PLACE_NOT_FOUND"
+	codeDriverSuspended     = "DRIVER_SUSPENDED"
+	codePendingOffer        = "PENDING_OFFER"
+	codeDriverActiveBooking = "ACTIVE_BOOKING" // driver side; the passenger's is ACTIVE_BOOKING_EXISTS
+	codeDriverOffline       = "DRIVER_OFFLINE"
+	codeOfferNotFound       = "OFFER_NOT_FOUND"
+	codeOfferExpired        = "OFFER_EXPIRED"
+	codeOfferWithdrawn      = "OFFER_WITHDRAWN"
+	codeOfferAnswered       = "OFFER_ALREADY_ANSWERED"
 	codeInternalError       = "INTERNAL_ERROR"
 
 	msgInternalError  = "internal server error"
@@ -109,6 +117,15 @@ var errorSpecs = []errorSpec{
 	{model.ErrPhoneTaken, http.StatusConflict, codePhoneTaken},
 	{model.ErrPlateTaken, http.StatusConflict, codePlateTaken},
 	{model.ErrPassengerNotFound, http.StatusNotFound, codeNotFound},
+	{model.ErrDriverNotFound, http.StatusNotFound, codeNotFound},
+	{model.ErrDriverSuspended, http.StatusForbidden, codeDriverSuspended},
+	{model.ErrPendingOffer, http.StatusConflict, codePendingOffer},
+	{model.ErrActiveBooking, http.StatusConflict, codeDriverActiveBooking},
+	{model.ErrDriverOffline, http.StatusConflict, codeDriverOffline},
+	{model.ErrOfferNotFound, http.StatusNotFound, codeOfferNotFound},
+	{model.ErrOfferExpired, http.StatusConflict, codeOfferExpired},
+	{model.ErrOfferWithdrawn, http.StatusConflict, codeOfferWithdrawn},
+	{model.ErrOfferAlreadyAnswered, http.StatusConflict, codeOfferAnswered},
 	{model.ErrInvalidCredentials, http.StatusUnauthorized, codeInvalidCredentials},
 	{model.ErrTOTPSetupRequired, http.StatusForbidden, codeTOTPSetupRequired},
 	{model.ErrAccountLocked, http.StatusLocked, codeAccountLocked},

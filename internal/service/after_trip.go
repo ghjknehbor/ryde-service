@@ -150,9 +150,10 @@ func validateRating(in RatingInput) (*string, error) {
 	return &comment, nil
 }
 
-// unsafeCommentRune reports characters a rating comment must not hold: control characters other than
-// a line break (PostgreSQL rejects NUL in text, the rest garble what the driver reads) and the bidi
-// override and isolate characters, which can make a comment display as different text.
+// unsafeCommentRune reports characters user free text (a rating comment, a reject reason) must not
+// hold: control characters other than a line break (PostgreSQL rejects NUL in text, the rest garble
+// what others read) and the bidi override and isolate characters, which can make text display as
+// different text.
 func unsafeCommentRune(r rune) bool {
 	if r == '\n' {
 		return false

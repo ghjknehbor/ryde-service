@@ -1,5 +1,5 @@
 // Package driver holds the controllers of the driver app, one per contract in
-// api_contract/driver. Only auth is built so far.
+// api_contract/driver. Auth and availability are built so far.
 package driver
 
 import (
