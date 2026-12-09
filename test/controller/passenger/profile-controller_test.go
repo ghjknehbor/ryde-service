@@ -14,19 +14,32 @@ import (
 
 const passengersPath = ct.APIPrefix + "/passengers"
 
-// fakeProfiles is a hand-written passenger.ProfileUseCase that returns canned results.
+// fakeProfiles is a hand-written passenger.ProfileUseCase that returns canned results. Profile
+// records the ID it was asked for, so tests can tell /passengers/me from /passengers/:id.
 type fakeProfiles struct {
 	passenger model.Passenger
 	err       error
+	profileOf *string
 }
 
 func (f fakeProfiles) Get(_ context.Context, _ string) (model.Passenger, error) {
 	return f.passenger, f.err
 }
 
+func (f fakeProfiles) Profile(_ context.Context, id string) (model.Passenger, error) {
+	if f.profileOf != nil {
+		*f.profileOf = id
+	}
+	return f.passenger, f.err
+}
+
 func newProfileRouter(uc passenger.ProfileUseCase) *gin.Engine {
+	return newMeRouter(uc, &ct.FakeAccount{})
+}
+
+func newMeRouter(uc passenger.ProfileUseCase, account *ct.FakeAccount) *gin.Engine {
 	router := ct.NewRouter()
-	passenger.NewProfileController(uc).RegisterRoutes(router.Group(ct.APIPrefix))
+	passenger.NewProfileController(uc, account, ct.FakeAuthenticator{}).RegisterRoutes(router.Group(ct.APIPrefix))
 	return router
 }
 

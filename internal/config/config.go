@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 
@@ -31,10 +33,17 @@ const (
 	envMidtransEnv       = "MIDTRANS_ENVIRONMENT"
 	envStreetViewAPIKey  = "GOOGLE_STREETVIEW_API_KEY"
 	envStreetViewSecret  = "GOOGLE_STREETVIEW_SIGNING_SECRET"
+	envProfilePhotoDir   = "PROFILE_PHOTO_DIR"
+	envPublicBaseURL     = "PUBLIC_BASE_URL"
 
 	defaultPort    = "8080"
 	defaultGinMode = "debug"
-	releaseGinMode = "release" // gin.ReleaseMode; production must set GIN_MODE to this
+
+	defaultProfilePhotoDir = "data/profile-photos"
+	localBaseURLPrefix     = "http://localhost:" // + port: the default public base URL outside release mode
+	schemeHTTP             = "http"
+	schemeHTTPS            = "https"
+	releaseGinMode         = "release" // gin.ReleaseMode; production must set GIN_MODE to this
 
 	// MIDTRANS_ENVIRONMENT values.
 	midtransSandbox    = "sandbox"
@@ -51,7 +60,9 @@ var (
 	ErrMissingMapsAPIKey  = errors.New("config: " + envGoogleMapsAPIKey + " is required")
 	ErrMissingMidtransKey = errors.New("config: " + envMidtransServerKey + " and " + envMidtransSigKey + " are required")
 	ErrBadMidtransEnv     = errors.New("config: " + envMidtransEnv + " must be " + midtransSandbox + " or " + midtransProduction)
-	ErrBadStreetView      = errors.New("config: set both " + envStreetViewAPIKey + " and " + envStreetViewSecret +
+	ErrBadPublicBaseURL   = errors.New("config: " + envPublicBaseURL + " must be an absolute http(s) URL without query, " +
+		"such as https://api.ryde.example; in release mode it is required and must be https")
+	ErrBadStreetView = errors.New("config: set both " + envStreetViewAPIKey + " and " + envStreetViewSecret +
 		" (the secret is the URL-safe base64 signing secret from the Google Cloud console), or neither")
 )
 
@@ -72,6 +83,11 @@ type Config struct {
 	// the app loads, so it must be a separate key restricted to the Street View Static API.
 	StreetViewAPIKey        string // never logged
 	StreetViewSigningSecret []byte // decoded URL signing secret; never logged
+
+	// Profile photos (README decision D1): the directory on the local disk, and the public base URL
+	// the service is reached at, from which the photo links are built.
+	ProfilePhotoDir string
+	PublicBaseURL   string // without a trailing slash
 }
 
 // StreetViewEnabled reports whether entrance photos are configured.
@@ -146,7 +162,30 @@ func Load() (Config, error) {
 	if err := loadStreetView(&cfg); err != nil {
 		return Config{}, err
 	}
+	cfg.ProfilePhotoDir = getEnv(envProfilePhotoDir, defaultProfilePhotoDir)
+	if cfg.PublicBaseURL, err = loadPublicBaseURL(cfg); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// loadPublicBaseURL reads the URL clients reach the service at. Photo links are stored with it,
+// so in release mode it must be set and use https; locally it defaults to http://localhost:<port>.
+func loadPublicBaseURL(cfg Config) (string, error) {
+	raw := os.Getenv(envPublicBaseURL)
+	release := cfg.GinMode == releaseGinMode
+	if raw == "" {
+		if release {
+			return "", ErrBadPublicBaseURL
+		}
+		return localBaseURLPrefix + cfg.Port, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		(parsed.Scheme != schemeHTTPS && (release || parsed.Scheme != schemeHTTP)) {
+		return "", ErrBadPublicBaseURL
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // loadStreetView reads the optional Street View settings: both or neither, and a secret that is

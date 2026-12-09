@@ -1,0 +1,426 @@
+openapi: 3.1.0
+info:
+  title: Ryde – Driver Profile API
+  version: 3.0.0
+  description: |
+    The driver's own profile in the Driver App ("My profile"): read it, change any field, change
+    the vehicle, licence number and payout account, upload or remove the profile picture.
+
+    **Profile:**
+    - `GET /drivers/me` — the profile with the vehicle.
+    - `PATCH /drivers/me` — change one or more of `full_name`, `email`, `phone`, `password`,
+      `licence_number`. Fields left out keep their value. A new password ends every session on
+      every device: the refresh tokens are revoked.
+    - `PUT /drivers/me/vehicle` — replace the vehicle data (all fields). Not while a passenger is
+      waiting for this driver (`DRIVER_BUSY`).
+    - `PUT /drivers/me/payout-account` — new bank details for payouts.
+
+    **Profile picture** (shown to the passenger after a driver is assigned):
+    - `PUT /drivers/me/photo` — upload a JPEG or PNG (multipart, field `photo`).
+    - `DELETE /drivers/me/photo` — remove the picture.
+
+    The server re-encodes every picture as JPEG, which removes its metadata (camera, GPS position).
+    `profile_photo_url` is a public link: load it as is, without a token
+    (`GET /media/profile-photos/{file_name}`, described in `passenger_profile.yaml`).
+
+    The licence number is never sent back in full: the profile shows its last 4 characters.
+    There is no account delete here.
+
+    Conventions: JSON bodies; IDs are UUIDs; times are ISO 8601 with WIB offset (+07:00).
+
+    Base path prefix: /api/v1
+
+tags:
+  - name: Driver Profile
+    description: Read and change the driver's own profile, vehicle, payout account and picture.
+
+paths:
+  # ── Profile ──────────────────────────────────────────────────────────────
+  /api/v1/drivers/me:
+    get:
+      tags: [Driver Profile]
+      summary: Get my profile
+      security:
+        - AccessToken: []
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [Driver Profile]
+      summary: Change my profile
+      description: |
+        Changes the fields that are sent; at least one is required. `email` and `phone` are login
+        identifiers and must not belong to another driver. The phone is normalized to +62.
+        A new `password` revokes every refresh token of the account. The licence number is stored
+        encrypted.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDriverProfileRequestDto"
+      responses:
+        "200":
+          description: Changed. Returns the whole profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "400":
+          description: |
+            `VALIDATION_ERROR` – no field sent, an empty `full_name` or `licence_number`, malformed `email` or `phone`, a field too long.
+            `WEAK_PASSWORD` – under 8 characters or on the common-password list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`EMAIL_TAKEN` or `PHONE_TAKEN` – another driver uses it."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Vehicle ──────────────────────────────────────────────────────────────
+  /api/v1/drivers/me/vehicle:
+    put:
+      tags: [Driver Profile]
+      summary: Replace my vehicle data
+      description: |
+        Replaces every field of the driver's one vehicle, with the rules of registration.
+        Refused while the driver has a pending offer, an accepted booking waiting for payment, or
+        a booking in progress: the passenger was already told what to look for.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VehicleDto"
+      responses:
+        "200":
+          description: Replaced. Returns the whole profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "400":
+          description: "`VALIDATION_ERROR` – e.g. a motorbike with more than 1 seat, a year before 1980."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: |
+            `PLATE_TAKEN` – another driver's vehicle has this plate.
+            `DRIVER_BUSY` – the driver is offered a booking or is on one; try again after the trip.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Payout account ───────────────────────────────────────────────────────
+  /api/v1/drivers/me/payout-account:
+    put:
+      tags: [Driver Profile]
+      summary: Change my payout account
+      description: |
+        The bank details are passed to the payment gateway, which returns a reference; Ryde
+        stores only that reference, never the account number.
+        Until the gateway is connected the details are checked but not kept, and
+        `payout_account_linked` stays false.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayoutAccountDto"
+      responses:
+        "200":
+          description: Accepted. Returns the whole profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "400":
+          description: "`VALIDATION_ERROR` – a field missing or too long."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ── Profile picture ──────────────────────────────────────────────────────
+  /api/v1/drivers/me/photo:
+    put:
+      tags: [Driver Profile]
+      summary: Upload my profile picture
+      description: |
+        JPEG or PNG, at most 5 MiB and 4000 × 4000 pixels. Replaces the old picture, whose link
+        stops working.
+      security:
+        - AccessToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/PhotoUploadRequestDto"
+      responses:
+        "200":
+          description: Uploaded. Returns the whole profile with the new `profile_photo_url`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "400":
+          $ref: "#/components/responses/PhotoInvalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PhotoTooLarge"
+    delete:
+      tags: [Driver Profile]
+      summary: Remove my profile picture
+      description: Removes the picture; `profile_photo_url` becomes null. Without a picture it changes nothing.
+      security:
+        - AccessToken: []
+      responses:
+        "200":
+          description: Removed. Returns the whole profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DriverProfileDto"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    AccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Driver access token (exp = 15 min). A passenger token is rejected.
+
+  responses:
+    Unauthorized:
+      description: "`UNAUTHORIZED` – access token missing, expired or of another role."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PhotoInvalid:
+      description: |
+        `PHOTO_INVALID` – no `photo` part, not a JPEG or PNG, a damaged file, or more than
+        4000 pixels wide or high.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PhotoTooLarge:
+      description: "`PHOTO_TOO_LARGE` – the file is over 5 MiB."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    DriverProfileDto:
+      type: object
+      required:
+        [
+          id,
+          email,
+          phone,
+          full_name,
+          profile_photo_url,
+          licence_number_last4,
+          account_status,
+          rating_avg,
+          rating_count,
+          payout_account_linked,
+          vehicle,
+          created_at,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+        email:
+          type: string
+          format: email
+          example: andi@example.com
+        phone:
+          type: string
+          description: Normalized +62 form.
+          example: "+628129876543"
+        full_name:
+          type: string
+          example: Andi Pratama
+        profile_photo_url:
+          type: [string, "null"]
+          format: uri
+          description: Public link to the picture; null without one.
+          example: https://api.ryde.example/api/v1/media/profile-photos/9f8e7d6c5b4a39281706f5e4d3c2b1a0.jpg
+        licence_number_last4:
+          type: string
+          description: The last 4 characters of the licence number; the full number is never sent.
+          example: "5678"
+        account_status:
+          type: string
+          enum: [active, suspended]
+          description: Account status, not the offer state (see `GET /drivers/me/status`).
+          example: active
+        rating_avg:
+          type: [number, "null"]
+          description: Average stars passengers gave; null before the first rating.
+          example: 4.9
+        rating_count:
+          type: integer
+          example: 230
+        payout_account_linked:
+          type: boolean
+          description: Whether the payment gateway holds a payout account for this driver.
+          example: false
+        vehicle:
+          $ref: "#/components/schemas/VehicleProfileDto"
+        created_at:
+          type: string
+          format: date-time
+          example: "2026-11-30T16:17:00+07:00"
+
+    VehicleProfileDto:
+      allOf:
+        - type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: 7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d
+        - $ref: "#/components/schemas/VehicleDto"
+
+    VehicleDto:
+      type: object
+      required: [type, make, model, colour, year, plate_number, seats]
+      properties:
+        type:
+          type: string
+          enum: [car, motorbike]
+          example: car
+        make:
+          type: string
+          maxLength: 60
+          example: Toyota
+        model:
+          type: string
+          maxLength: 60
+          example: Avanza
+        colour:
+          type: string
+          maxLength: 30
+          example: Silver
+        year:
+          type: integer
+          description: From 1980 to next year.
+          example: 2021
+        plate_number:
+          type: string
+          maxLength: 15
+          description: Must be unique (`PLATE_TAKEN` otherwise). Stored upper case with single spaces.
+          example: B 1234 XYZ
+        seats:
+          type: integer
+          minimum: 1
+          description: Passenger seats. A car has at most 6, a motorbike 1.
+          example: 6
+
+    UpdateDriverProfileRequestDto:
+      type: object
+      description: Send only the fields to change; at least one.
+      minProperties: 1
+      properties:
+        full_name:
+          type: string
+          minLength: 1
+          maxLength: 150
+          example: Andi Pratama
+        email:
+          type: string
+          format: email
+          maxLength: 150
+          example: andi.p@example.com
+        phone:
+          type: string
+          maxLength: 30
+          description: "+62..., 62... or 0... with spaces or dashes; stored as +62..."
+          example: "0812 9876 543"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: The new password. Ends every session (refresh tokens revoked).
+          example: "correct horse battery"
+        licence_number:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: "1234-5678-901234"
+
+    PayoutAccountDto:
+      type: object
+      required: [bank_code, account_number, account_holder_name]
+      properties:
+        bank_code:
+          type: string
+          maxLength: 20
+          example: BCA
+        account_number:
+          type: string
+          maxLength: 34
+          example: "1234567890"
+        account_holder_name:
+          type: string
+          maxLength: 150
+          example: Andi Pratama
+
+    PhotoUploadRequestDto:
+      type: object
+      required: [photo]
+      properties:
+        photo:
+          type: string
+          format: binary
+          description: JPEG or PNG, at most 5 MiB and 4000 × 4000 pixels.
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code (see each response).
+              example: DRIVER_BUSY
+            message:
+              type: string
+              description: Human-readable message for the app to show.

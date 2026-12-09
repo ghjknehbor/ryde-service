@@ -21,7 +21,8 @@ const (
 	passengersEmailKey = "passengers_email_key" // default name of UNIQUE (email)
 	passengersPhoneKey = "passengers_phone_key" // default name of UNIQUE (phone)
 
-	passengerColumns = "id, email, phone, full_name, password_hash, consent_version, consent_at, created_at, updated_at"
+	passengerColumns = "id, email, phone, full_name, profile_photo_url, password_hash, rating_avg::float8, rating_count, " +
+		"consent_version, consent_at, created_at, updated_at"
 )
 
 // PassengerRepository stores passengers in PostgreSQL.
@@ -78,8 +79,8 @@ func (r *PassengerRepository) GetByID(ctx context.Context, id string) (model.Pas
 
 func scanPassenger(row pgx.Row) (model.Passenger, error) {
 	var p model.Passenger
-	err := row.Scan(&p.ID, &p.Email, &p.Phone, &p.FullName, &p.PasswordHash,
-		&p.ConsentVersion, &p.ConsentAt, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.Email, &p.Phone, &p.FullName, &p.ProfilePhotoURL, &p.PasswordHash,
+		&p.RatingAvg, &p.RatingCount, &p.ConsentVersion, &p.ConsentAt, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
 

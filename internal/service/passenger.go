@@ -90,3 +90,11 @@ func (s *PassengerService) Register(ctx context.Context, in RegisterPassengerInp
 func (s *PassengerService) Get(ctx context.Context, id string) (model.Passenger, error) {
 	return s.store.GetByID(ctx, id)
 }
+
+// Profile returns the passenger's own profile (GET /passengers/me). It differs from Get only in
+// the error: the ID comes from the access token, so a missing account means the token no longer
+// stands for anyone (model.ErrUnauthorized).
+func (s *PassengerService) Profile(ctx context.Context, id string) (model.Passenger, error) {
+	p, err := s.store.GetByID(ctx, id)
+	return p, accountGone(err)
+}

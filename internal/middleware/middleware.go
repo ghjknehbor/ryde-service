@@ -53,11 +53,17 @@ func BearerToken(c *gin.Context) string {
 	return strings.TrimSpace(header[len(bearerPrefix):])
 }
 
-// LimitRequestBody caps the request body at maxBytes. Reading past the cap fails, which the
-// controllers answer as a malformed body, so a huge body cannot tie up memory.
-func LimitRequestBody(maxBytes int64) gin.HandlerFunc {
+// LimitRequestBody caps the request body at maxBytes, or at the cap larger names for the route
+// (keyed by the route pattern, e.g. "/api/v1/passengers/me/photo"). Reading past the cap fails,
+// which the controllers answer as a malformed body or a too large upload, so a huge body cannot
+// tie up memory. It runs on the engine, where Gin has already matched the route.
+func LimitRequestBody(maxBytes int64, larger map[string]int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		limit := maxBytes
+		if routeLimit, ok := larger[c.FullPath()]; ok {
+			limit = routeLimit
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		c.Next()
 	}
 }

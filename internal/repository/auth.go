@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ryde-service/internal/model"
@@ -16,11 +17,13 @@ import (
 // (backup_codes, refresh_tokens) for each role. Table and column names cannot be SQL parameters,
 // so they come only from this fixed map, never from input.
 var roleTables = map[model.Role]roleTableNames{
-	model.RolePassenger: {accounts: "passengers", ownerColumn: "passenger_id"},
-	model.RoleDriver:    {accounts: "drivers", ownerColumn: "driver_id"},
+	model.RolePassenger: {accounts: "passengers", ownerColumn: "passenger_id", emailKey: passengersEmailKey, phoneKey: passengersPhoneKey},
+	model.RoleDriver:    {accounts: "drivers", ownerColumn: "driver_id", emailKey: driversEmailKey, phoneKey: driversPhoneKey},
 }
 
-type roleTableNames struct{ accounts, ownerColumn string }
+// roleTableNames are the SQL names of one role: its account table, its owner column in the shared
+// auth tables, and the UNIQUE constraints on email and phone of its account table.
+type roleTableNames struct{ accounts, ownerColumn, emailKey, phoneKey string }
 
 // tablesFor returns the table names of role. It panics on an unknown role, which is a wiring
 // mistake caught at startup.
@@ -305,8 +308,20 @@ func (r *RefreshTokenRepository) Rotate(ctx context.Context, oldID, userID, newH
 
 // RevokeAll revokes every active refresh token of userID (used when a revoked token is reused).
 func (r *RefreshTokenRepository) RevokeAll(ctx context.Context, userID string, at time.Time) error {
-	query := `UPDATE refresh_tokens SET revoked_at = $2 WHERE ` + r.ownerColumn + ` = $1 AND revoked_at IS NULL`
-	if _, err := r.pool.Exec(ctx, query, userID, at); err != nil {
+	return revokeAllRefreshTokens(ctx, r.pool, r.ownerColumn, userID, at)
+}
+
+// execer is what both the pool and a transaction offer for statements without rows.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// revokeAllRefreshTokens revokes every active refresh token of userID, the owner of ownerColumn
+// (passenger_id or driver_id, from roleTables). It runs on the pool or inside a transaction, so a
+// password change can revoke in the same transaction that stores the new hash.
+func revokeAllRefreshTokens(ctx context.Context, db execer, ownerColumn, userID string, at time.Time) error {
+	query := `UPDATE refresh_tokens SET revoked_at = $2 WHERE ` + ownerColumn + ` = $1 AND revoked_at IS NULL`
+	if _, err := db.Exec(ctx, query, userID, at); err != nil {
 		return fmt.Errorf("repository: revoke all refresh tokens: %w", err)
 	}
 	return nil

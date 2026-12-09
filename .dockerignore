@@ -5,3 +5,7 @@
 .git
 *.exe
 cover.out
+# Local profile photos, plans and tests are not part of the image.
+data/
+.dev/
+test/

@@ -35,6 +35,8 @@ func setEnv(t *testing.T, databaseURL, secret, key string) {
 	t.Setenv("GOOGLE_STREETVIEW_SIGNING_SECRET", "")
 	t.Setenv("PORT", "")
 	t.Setenv("GIN_MODE", "")
+	t.Setenv("PROFILE_PHOTO_DIR", "")
+	t.Setenv("PUBLIC_BASE_URL", "")
 }
 
 func TestLoad_Valid(t *testing.T) {
