@@ -15,7 +15,7 @@ services:
       PORT: "8080"
       PROFILE_PHOTO_DIR: /var/lib/profile-photos
     ports:
-      - "0.0.0.0:8080:8080"
+      - "0.0.0.0:80:8080"
     volumes:
       - ryde-photos:/var/lib/profile-photos # profile photos live here, not in the container
     read_only: true # the photo volume is the only place the service writes
