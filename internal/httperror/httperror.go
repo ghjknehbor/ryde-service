@@ -63,6 +63,9 @@ const (
 	codeInvalidSignature    = "INVALID_SIGNATURE"
 	codeQueryTooShort       = "QUERY_TOO_SHORT"
 	codePlaceNotFound       = "PLACE_NOT_FOUND"
+	codeDriverBusy          = "DRIVER_BUSY"
+	codePhotoInvalid        = "PHOTO_INVALID"
+	codePhotoTooLarge       = "PHOTO_TOO_LARGE"
 	codeInternalError       = "INTERNAL_ERROR"
 
 	msgInternalError  = "internal server error"
@@ -144,6 +147,10 @@ var errorSpecs = []errorSpec{
 	{model.ErrUnknownGateway, http.StatusNotFound, codeNotFound},
 	{model.ErrQueryTooShort, http.StatusBadRequest, codeQueryTooShort},
 	{model.ErrPlaceNotFound, http.StatusNotFound, codePlaceNotFound},
+	{model.ErrDriverBusy, http.StatusConflict, codeDriverBusy},
+	{model.ErrPhotoInvalid, http.StatusBadRequest, codePhotoInvalid},
+	{model.ErrPhotoTooLarge, http.StatusRequestEntityTooLarge, codePhotoTooLarge},
+	{model.ErrPhotoNotFound, http.StatusNotFound, codeNotFound},
 }
 
 // Write writes err in the contract error envelope with its default status and aborts the request.

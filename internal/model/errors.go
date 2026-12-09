@@ -50,6 +50,13 @@ var (
 	ErrRatingWindowClosed  = fmt.Errorf("a trip can only be rated within %g hours of completion", RatingWindow.Hours())
 	ErrReceiptNotReady     = errors.New("the receipt is ready once the booking is completed or cancelled")
 
+	ErrDriverBusy   = errors.New("the vehicle cannot change while you are offered a booking or on one; try again after the trip")
+	ErrPhotoInvalid = fmt.Errorf("the photo must be a JPEG or PNG of at most %d x %d pixels",
+		MaxPhotoSidePx, MaxPhotoSidePx)
+	ErrPhotoTooLarge  = fmt.Errorf("the photo is over %d MiB", MaxPhotoBytes>>20)
+	ErrPhotoNotFound  = errors.New("photo not found")
+	ErrNothingToApply = fmt.Errorf("%w: send at least one field to change", ErrInvalidInput)
+
 	ErrQueryTooShort = errors.New("search text needs at least 2 characters")
 	ErrPlaceNotFound = errors.New("place not found")
 

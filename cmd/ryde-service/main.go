@@ -24,6 +24,7 @@ import (
 	"ryde-service/internal/controller/system"
 	"ryde-service/internal/database"
 	"ryde-service/internal/maps"
+	"ryde-service/internal/media"
 	"ryde-service/internal/model"
 	"ryde-service/internal/payment"
 	"ryde-service/internal/repository"
@@ -189,15 +190,26 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 		return server.Controllers{}, nil, err
 	}
 
+	photos, err := media.NewLocalPhotoStore(cfg.ProfilePhotoDir, cfg.PublicBaseURL+server.APIV1Prefix+media.PhotoRoute)
+	if err != nil {
+		return server.Controllers{}, nil, err
+	}
+	newProfiles := func(role model.Role) *service.ProfileService {
+		return service.NewProfileService(repository.NewProfileRepository(pool, role), hasher, fieldCipher, photos, nil)
+	}
+	driverProfiles := service.NewDriverProfileService(repository.NewDriverRepository(pool), fieldCipher, nil)
+
 	return server.Controllers{
 			PassengerAuth:      passenger.NewAuthController(passengerService, passengerAuth),
 			PassengerBooking:   passenger.NewBookingController(bookingService, passengerAuth),
-			PassengerProfile:   passenger.NewProfileController(passengerService),
+			PassengerProfile:   passenger.NewProfileController(passengerService, newProfiles(model.RolePassenger), passengerAuth),
 			PassengerPayment:   passenger.NewPaymentController(paymentService, passengerAuth),
 			PassengerPlaces:    passenger.NewPlacesController(placeService, passengerAuth),
 			PassengerTracking:  passenger.NewTrackingController(trackingService, passengerAuth),
 			PassengerAfterTrip: passenger.NewAfterTripController(afterTripService, passengerAuth),
 			DriverAuth:         driver.NewAuthController(driverService, driverAuth),
+			DriverProfile:      driver.NewProfileController(driverProfiles, newProfiles(model.RoleDriver), driverAuth),
+			ProfilePhoto:       system.NewProfilePhotoController(photos),
 			PaymentWebhook:     system.NewPaymentWebhookController(paymentService),
 		}, []worker{
 			service.NewOfferExpiryWorker(bookingRepo, nil),

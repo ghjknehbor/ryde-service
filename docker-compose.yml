@@ -1,5 +1,7 @@
-# Local PostgreSQL for development only (not for deployment).
-# Files in ./migrations run once, in name order, when the volume is first created.
+# Local development only (not for deployment).
+#   docker compose up -d                          PostgreSQL only (for `go run` and the integration tests)
+#   docker compose --profile app up -d --build    PostgreSQL and the service, photos in the ryde-photos volume
+# Files in ./migrations run once, in name order, when the database volume is first created.
 # After adding a new migration to an existing volume, apply it with psql (see README).
 services:
   postgres:
@@ -23,5 +25,35 @@ services:
         limits:
           memory: 512M
 
+  # The API (Dockerfile). Only with --profile app, so `docker compose up -d` keeps starting the
+  # database alone. Secrets come from .env (see .env.example); the database address and the photo
+  # directory are fixed here because inside Docker they differ from a local run.
+  ryde-service:
+    profiles: [app]
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ryde}?sslmode=disable
+      PORT: "8080"
+      PROFILE_PHOTO_DIR: /data/profile-photos
+    ports:
+      - "127.0.0.1:8080:8080" # localhost only
+    volumes:
+      - ryde-photos:/data/profile-photos # profile photos live here, not in the container
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true # the photo volume is the only place the service writes
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
 volumes:
   ryde-pgdata:
+  ryde-photos:
