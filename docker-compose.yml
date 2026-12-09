@@ -5,11 +5,7 @@
 # After adding a new migration to an existing volume, apply it with psql (see README).
 services:
 
-  # The API (Dockerfile). Only with --profile app, so `docker compose up -d` keeps starting the
-  # database alone. Secrets come from .env (see .env.example); the database address and the photo
-  # directory are fixed here because inside Docker they differ from a local run.
   ryde-service:
-    profiles: [app]
     build: .
     env_file:
       - path: .env
