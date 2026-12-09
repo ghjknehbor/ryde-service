@@ -24,7 +24,8 @@ func assignPaid(t *testing.T, pool *pgxpool.Pool, b model.Booking, driverID stri
 	ctx := context.Background()
 	const assign = `
 		UPDATE bookings SET status = 'assigned', driver_id = $2, driver_accepted_at = $3, paid_at = $3,
-			assigned_at = $3, match_method = 'manual'
+			assigned_at = $3, match_method = 'manual',
+			vehicle_id = (SELECT v.id FROM vehicles v WHERE v.driver_id = $2)
 		WHERE id = $1`
 	if _, err := pool.Exec(ctx, assign, b.ID, driverID, assignedAt); err != nil {
 		t.Fatalf("assign booking: %v", err)
