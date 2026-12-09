@@ -155,13 +155,9 @@ func validateLivePoint(point model.LatLng, recordedAt, now time.Time) error {
 }
 
 func (s *TrackingService) encryptPoint(in model.PassengerLocation) (model.TripLocation, error) {
-	latEnc, err := s.cipher.Encrypt(formatCoordinate(in.Point.Lat))
+	latEnc, lngEnc, err := encryptPosition(s.cipher, in.Point)
 	if err != nil {
-		return model.TripLocation{}, fmt.Errorf("service: encrypt passenger location: %w", err)
-	}
-	lngEnc, err := s.cipher.Encrypt(formatCoordinate(in.Point.Lng))
-	if err != nil {
-		return model.TripLocation{}, fmt.Errorf("service: encrypt passenger location: %w", err)
+		return model.TripLocation{}, err
 	}
 	return model.TripLocation{
 		ActorType:  model.ActorTypePassenger,
@@ -174,14 +170,20 @@ func (s *TrackingService) encryptPoint(in model.PassengerLocation) (model.TripLo
 
 // decryptPoint reads a stored point back; nil stays nil.
 func (s *TrackingService) decryptPoint(l *model.TripLocation) (*model.StoredPassengerLocation, error) {
+	return decryptTripLocation(s.cipher, l)
+}
+
+// decryptTripLocation reads a stored trip_locations point back; nil stays nil. Shared by the
+// passenger's own location checks and the driver's view of the passenger (DriverTripService).
+func decryptTripLocation(cipher FieldEncrypter, l *model.TripLocation) (*model.StoredPassengerLocation, error) {
 	if l == nil {
 		return nil, nil
 	}
-	lat, err := s.decryptCoordinate(l.LatEnc)
+	lat, err := decryptCoordinate(cipher, l.LatEnc)
 	if err != nil {
 		return nil, err
 	}
-	lng, err := s.decryptCoordinate(l.LngEnc)
+	lng, err := decryptCoordinate(cipher, l.LngEnc)
 	if err != nil {
 		return nil, err
 	}
@@ -191,15 +193,27 @@ func (s *TrackingService) decryptPoint(l *model.TripLocation) (*model.StoredPass
 	}, nil
 }
 
-func (s *TrackingService) decryptCoordinate(enc string) (float64, error) {
-	plain, err := s.cipher.Decrypt(enc)
+// encryptPosition encrypts the coordinates of a point for trip_locations (lat/lng are "(enc)"
+// columns). Shared by passenger and driver points.
+func encryptPosition(cipher FieldEncrypter, p model.LatLng) (latEnc, lngEnc string, err error) {
+	if latEnc, err = cipher.Encrypt(formatCoordinate(p.Lat)); err != nil {
+		return "", "", fmt.Errorf("service: encrypt location: %w", err)
+	}
+	if lngEnc, err = cipher.Encrypt(formatCoordinate(p.Lng)); err != nil {
+		return "", "", fmt.Errorf("service: encrypt location: %w", err)
+	}
+	return latEnc, lngEnc, nil
+}
+
+func decryptCoordinate(cipher FieldEncrypter, enc string) (float64, error) {
+	plain, err := cipher.Decrypt(enc)
 	if err != nil {
-		return 0, fmt.Errorf("service: decrypt passenger location: %w", err)
+		return 0, fmt.Errorf("service: decrypt location: %w", err)
 	}
 	v, err := strconv.ParseFloat(plain, coordinateBits)
 	if err != nil {
 		// Not wrapped: the parse error quotes the decrypted value, which must not reach the log.
-		return 0, errors.New("service: stored passenger location is not a number")
+		return 0, errors.New("service: stored location is not a number")
 	}
 	return v, nil
 }

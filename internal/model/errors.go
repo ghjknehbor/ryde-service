@@ -80,6 +80,11 @@ var (
 	ErrOfferExpired         = errors.New("the time to answer this offer has run out")
 	ErrOfferWithdrawn       = errors.New("this offer was withdrawn: the passenger cancelled or the booking expired")
 	ErrOfferAlreadyAnswered = errors.New("this offer was already accepted or rejected")
+
+	ErrTooFarFromPickup      = fmt.Errorf("you must be within %d m of the pickup point", ArrivalRadiusM)
+	ErrTooFarFromDestination = fmt.Errorf("you must be within %d m of the destination, or send the reason passenger_got_off_early", CompletionRadiusM)
+	ErrNoShowTooEarly        = fmt.Errorf("a no-show can be reported %g minutes after arriving", NoShowWait.Minutes())
+	ErrReasonRequired        = errors.New("drivers must give a reason to cancel")
 )
 
 // SetupRequiredError is returned by login when the password is right but the authenticator

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"ryde-service/internal/config"
+	"ryde-service/internal/controller/booking"
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/controller/system"
@@ -170,7 +171,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 	passengerService := service.NewPassengerService(repository.NewPassengerRepository(pool), hasher, passengerAuth, nil)
 	driverRepo := repository.NewDriverRepository(pool)
 	driverService := service.NewDriverService(driverRepo, hasher, fieldCipher, driverAuth, nil)
-	driverAvailabilityService := service.NewDriverAvailabilityService(driverRepo, nil)
+	driverAvailabilityService := service.NewDriverAvailabilityService(driverRepo, fieldCipher, nil)
 	rideOfferService := service.NewRideOfferService(repository.NewRideOfferRepository(pool), nil)
 	bookingRepo := repository.NewBookingRepository(pool)
 	bookingService := service.NewBookingService(bookingRepo, maps.NewRoutesClient(cfg.GoogleMapsAPIKey, "", nil), nil)
@@ -187,6 +188,7 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 
 	trackingService := service.NewTrackingService(repository.NewTrackingRepository(pool), fieldCipher, nil)
 	afterTripService := service.NewAfterTripService(repository.NewAfterTripRepository(pool), nil)
+	driverTripService := service.NewDriverTripService(repository.NewDriverTripRepository(pool), fieldCipher, nil)
 
 	placeService, err := newPlaceService(cfg)
 	if err != nil {
@@ -214,6 +216,8 @@ func wire(cfg config.Config, pool *pgxpool.Pool) (server.Controllers, []worker, 
 			DriverAvailability: driver.NewAvailabilityController(driverAvailabilityService, driverAuth),
 			DriverOffer:        driver.NewOfferController(rideOfferService, driverAuth),
 			DriverProfile:      driver.NewProfileController(driverProfiles, newProfiles(model.RoleDriver), driverAuth),
+			DriverTrip:         driver.NewTripController(driverTripService, driverAuth),
+			BookingCancel:      booking.NewCancelController(bookingService, driverTripService, passengerAuth, driverAuth),
 			ProfilePhoto:       system.NewProfilePhotoController(photos),
 			PaymentWebhook:     system.NewPaymentWebhookController(paymentService),
 		}, []worker{

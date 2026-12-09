@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ryde-service/internal/controller/booking"
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/controller/system"
@@ -112,6 +113,8 @@ func TestNewRouter_PhotoUploadGetsLargerBodyCap(t *testing.T) {
 		DriverAvailability: driver.NewAvailabilityController(nil, nil),
 		DriverOffer:        driver.NewOfferController(nil, nil),
 		DriverProfile:      driver.NewProfileController(nil, nil, nil),
+		DriverTrip:         driver.NewTripController(nil, nil),
+		BookingCancel:      booking.NewCancelController(nil, nil, nil, nil),
 		ProfilePhoto:       system.NewProfilePhotoController(nil),
 		PaymentWebhook:     system.NewPaymentWebhookController(nil),
 	})
@@ -169,6 +172,8 @@ func newRouterWithAuth(t *testing.T) (*gin.Engine, *security.TokenIssuer) {
 		DriverAvailability: driver.NewAvailabilityController(nil, driverAuth),
 		DriverOffer:        driver.NewOfferController(nil, driverAuth),
 		DriverProfile:      driver.NewProfileController(nil, nil, driverAuth),
+		DriverTrip:         driver.NewTripController(nil, driverAuth),
+		BookingCancel:      booking.NewCancelController(nil, nil, passengerAuth, driverAuth),
 		ProfilePhoto:       system.NewProfilePhotoController(noPhotos{}),
 		PaymentWebhook:     system.NewPaymentWebhookController(nil),
 	}), tokens

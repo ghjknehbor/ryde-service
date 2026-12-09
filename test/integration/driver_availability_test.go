@@ -71,8 +71,9 @@ func readDriverRow(t *testing.T, pool *pgxpool.Pool, driverID string) driverRow 
 	return r
 }
 
-func newAvailabilityService(pool *pgxpool.Pool) *service.DriverAvailabilityService {
-	return service.NewDriverAvailabilityService(repository.NewDriverRepository(pool), nil)
+func newAvailabilityService(t *testing.T, pool *pgxpool.Pool) *service.DriverAvailabilityService {
+	t.Helper()
+	return service.NewDriverAvailabilityService(repository.NewDriverRepository(pool), newTestFieldCipher(t), nil)
 }
 
 func TestDriverRepository_GetDriverStatusPerAvailability(t *testing.T) {
@@ -159,8 +160,8 @@ func TestDriverRepository_UnknownDriverIsNotFound(t *testing.T) {
 
 	for _, id := range []string{unknownDriverID, "not-a-uuid"} {
 		_, statusErr := repo.GetDriverStatus(ctx, id)
-		_, availErr := newAvailabilityService(pool).SetAvailability(ctx, id, true)
-		locErr := repo.RecordDriverLocation(ctx, id, model.LatLng{Lat: -6.3, Lng: 106.6}, allow)
+		_, availErr := newAvailabilityService(t, pool).SetAvailability(ctx, id, true)
+		locErr := repo.RecordDriverLocation(ctx, id, model.DriverPoint{Point: model.LatLng{Lat: -6.3, Lng: 106.6}}, allow)
 
 		for name, err := range map[string]error{"status": statusErr, "availability": availErr, "location": locErr} {
 			if !errors.Is(err, model.ErrDriverNotFound) {
@@ -173,7 +174,7 @@ func TestDriverRepository_UnknownDriverIsNotFound(t *testing.T) {
 func TestDriverAvailabilityService_SetAvailabilityStoresTheChange(t *testing.T) {
 	pool := newPool(t)
 	ctx := context.Background()
-	svc := newAvailabilityService(pool)
+	svc := newAvailabilityService(t, pool)
 	driverID := driverIn(t, pool, model.DriverAvailabilityOffline, isolatedPickup(), time.Now())
 
 	online, err := svc.SetAvailability(ctx, driverID, true)
@@ -198,7 +199,7 @@ func TestDriverAvailabilityService_RejectedChangeStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	driverID := driverIn(t, pool, model.DriverAvailabilityOffered, isolatedPickup(), time.Now())
 
-	_, err := newAvailabilityService(pool).SetAvailability(ctx, driverID, false)
+	_, err := newAvailabilityService(t, pool).SetAvailability(ctx, driverID, false)
 
 	if !errors.Is(err, model.ErrPendingOffer) {
 		t.Errorf("SetAvailability() error = %v, want ErrPendingOffer", err)
@@ -216,7 +217,7 @@ func TestDriverAvailabilityService_RecordLocationStoresThePosition(t *testing.T)
 	point := kmNorth(start, 0.5) // 0.5 km in a minute is 30 km/h
 	before := time.Now()
 
-	err := newAvailabilityService(pool).RecordLocation(ctx, driverID, service.DriverLocation{Point: point, RecordedAt: time.Now()})
+	err := newAvailabilityService(t, pool).RecordLocation(ctx, driverID, service.DriverLocation{Point: point, RecordedAt: time.Now()})
 
 	if err != nil {
 		t.Fatalf("RecordLocation() error = %v", err)
@@ -237,7 +238,7 @@ func TestDriverAvailabilityService_RecordLocationWhileOfflineStoresNothing(t *te
 	driverID := driverIn(t, pool, model.DriverAvailabilityOffline, isolatedPickup(), seenAt)
 	before := readDriverRow(t, pool, driverID)
 
-	err := newAvailabilityService(pool).RecordLocation(ctx, driverID,
+	err := newAvailabilityService(t, pool).RecordLocation(ctx, driverID,
 		service.DriverLocation{Point: isolatedPickup(), RecordedAt: time.Now()})
 
 	if !errors.Is(err, model.ErrDriverOffline) {
@@ -251,7 +252,7 @@ func TestDriverAvailabilityService_RecordLocationWhileOfflineStoresNothing(t *te
 func TestDriverAvailabilityService_ParallelLocationsStoreOne(t *testing.T) {
 	pool := newPool(t)
 	ctx := context.Background()
-	svc := newAvailabilityService(pool)
+	svc := newAvailabilityService(t, pool)
 	start := isolatedPickup()
 	driverID := driverIn(t, pool, model.DriverAvailabilityAvailable, start, time.Now().Add(-time.Minute))
 	const requests = 5

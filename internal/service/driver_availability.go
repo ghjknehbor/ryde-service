@@ -17,12 +17,12 @@ type DriverAvailabilityStore interface {
 	// when it differs from the current one. It returns the state after the call.
 	UpdateAvailability(ctx context.Context, driverID string, decide model.AvailabilityDecider) (model.DriverState, error)
 	// RecordDriverLocation locks the driver row, asks check whether point is accepted and stores it
-	// as the driver's last position.
-	RecordDriverLocation(ctx context.Context, driverID string, point model.LatLng, check model.DriverLocationCheck) error
+	// as the driver's last position, and in the GPS trace of the booking the driver is on.
+	RecordDriverLocation(ctx context.Context, driverID string, point model.DriverPoint, check model.DriverLocationCheck) error
 }
 
 // DriverLocation is one position sent by the driver app. Heading and speed are accepted by the
-// contract but not stored: drivers keeps only the last position.
+// contract but not stored (README G-25).
 type DriverLocation struct {
 	Point      model.LatLng
 	RecordedAt time.Time // device clock
@@ -31,13 +31,15 @@ type DriverLocation struct {
 // DriverAvailabilityService implements api_contract/driver/driver_availability.yaml: going online
 // or offline, the driver status and the driver's position.
 type DriverAvailabilityService struct {
-	store DriverAvailabilityStore
-	now   Clock
+	store  DriverAvailabilityStore
+	cipher FieldEncrypter
+	now    Clock
 }
 
-// NewDriverAvailabilityService returns a DriverAvailabilityService backed by the given store.
-func NewDriverAvailabilityService(store DriverAvailabilityStore, now Clock) *DriverAvailabilityService {
-	return &DriverAvailabilityService{store: store, now: clockOrDefault(now)}
+// NewDriverAvailabilityService returns a DriverAvailabilityService backed by the given store. cipher
+// encrypts the trip trace points (trip_locations lat/lng are "(enc)" columns).
+func NewDriverAvailabilityService(store DriverAvailabilityStore, cipher FieldEncrypter, now Clock) *DriverAvailabilityService {
+	return &DriverAvailabilityService{store: store, cipher: cipher, now: clockOrDefault(now)}
 }
 
 // SetAvailability puts the driver online (available) or offline and returns the resulting state.
@@ -61,14 +63,22 @@ func (s *DriverAvailabilityService) Status(ctx context.Context, driverID string)
 	return view.ForContract(), nil
 }
 
-// RecordLocation stores the driver's position. It returns model.ErrInvalidInput for bad
+// RecordLocation stores the driver's position and, while the driver is on a booking, adds it to that
+// booking's GPS trace (encrypted). It returns model.ErrInvalidInput for bad
 // coordinates or a recorded_at outside [now - 2 min, now + 1 min], and model.ErrDriverOffline,
 // model.ErrTooManyRequests or model.ErrImplausibleLocation as decided by model.CheckDriverLocation.
 func (s *DriverAvailabilityService) RecordLocation(ctx context.Context, driverID string, in DriverLocation) error {
 	if err := validateLivePoint(in.Point, in.RecordedAt, s.now()); err != nil {
 		return err
 	}
-	return s.store.RecordDriverLocation(ctx, driverID, in.Point, func(state model.DriverState) (time.Time, error) {
+	// Encrypted before the transaction, also when the driver is on no booking: the store decides
+	// under the row lock whether a trace row is written, and encrypting is cheap.
+	latEnc, lngEnc, err := encryptPosition(s.cipher, in.Point)
+	if err != nil {
+		return err
+	}
+	point := model.DriverPoint{Point: in.Point, LatEnc: latEnc, LngEnc: lngEnc, RecordedAt: in.RecordedAt}
+	return s.store.RecordDriverLocation(ctx, driverID, point, func(state model.DriverState) (time.Time, error) {
 		now := s.now() // under the row lock: a request that waited for it is timed when it gets it
 		return now, model.CheckDriverLocation(state, in.Point, now)
 	})
