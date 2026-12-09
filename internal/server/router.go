@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ryde-service/internal/controller/booking"
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/controller/profile"
@@ -36,6 +37,8 @@ type Controllers struct {
 	DriverAvailability *driver.AvailabilityController   // driver_availability.yaml, behind the driver access token
 	DriverOffer        *driver.OfferController          // driver_trip.yaml (offers), behind the driver access token
 	DriverProfile      *driver.ProfileController        // driver_profile.yaml, behind the driver access token
+	DriverTrip         *driver.TripController           // driver_trip.yaml (trip steps), behind the driver access token
+	BookingCancel      *booking.CancelController        // cancel of passenger_booking.yaml and driver_trip.yaml, either role's token
 	ProfilePhoto       *system.ProfilePhotoController   // public photo links of both profile contracts, no token
 	PaymentWebhook     *system.PaymentWebhookController // system_payment_webhook.yaml, signed by the gateway, no token
 }
@@ -64,6 +67,8 @@ func NewRouter(ctrl Controllers) *gin.Engine {
 	ctrl.DriverAvailability.RegisterRoutes(api)
 	ctrl.DriverOffer.RegisterRoutes(api)
 	ctrl.DriverProfile.RegisterRoutes(api)
+	ctrl.DriverTrip.RegisterRoutes(api)
+	ctrl.BookingCancel.RegisterRoutes(api)
 	ctrl.ProfilePhoto.RegisterRoutes(api)
 	ctrl.PaymentWebhook.RegisterRoutes(api)
 

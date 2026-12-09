@@ -74,6 +74,10 @@ const (
 	codeDriverBusy          = "DRIVER_BUSY"
 	codePhotoInvalid        = "PHOTO_INVALID"
 	codePhotoTooLarge       = "PHOTO_TOO_LARGE"
+	codeTooFarFromPickup    = "TOO_FAR_FROM_PICKUP"
+	codeTooFarFromDest      = "TOO_FAR_FROM_DESTINATION"
+	codeNoShowTooEarly      = "NO_SHOW_TOO_EARLY"
+	codeReasonRequired      = "REASON_REQUIRED"
 	codeInternalError       = "INTERNAL_ERROR"
 
 	msgInternalError  = "internal server error"
@@ -168,6 +172,10 @@ var errorSpecs = []errorSpec{
 	{model.ErrPhotoInvalid, http.StatusBadRequest, codePhotoInvalid},
 	{model.ErrPhotoTooLarge, http.StatusRequestEntityTooLarge, codePhotoTooLarge},
 	{model.ErrPhotoNotFound, http.StatusNotFound, codeNotFound},
+	{model.ErrTooFarFromPickup, http.StatusUnprocessableEntity, codeTooFarFromPickup},
+	{model.ErrTooFarFromDestination, http.StatusUnprocessableEntity, codeTooFarFromDest},
+	{model.ErrNoShowTooEarly, http.StatusUnprocessableEntity, codeNoShowTooEarly},
+	{model.ErrReasonRequired, http.StatusBadRequest, codeReasonRequired},
 }
 
 // Write writes err in the contract error envelope with its default status and aborts the request.
@@ -211,6 +219,15 @@ func addErrorDetails(body *dto.ErrorBody, err error) {
 	var locked *model.AccountLockedError
 	if errors.As(err, &locked) {
 		body.LockedUntil = dto.FormatTime(&locked.Until)
+	}
+	var tooFar *model.TooFarError
+	if errors.As(err, &tooFar) {
+		distance := tooFar.DistanceM
+		body.DistanceM = &distance
+	}
+	var tooEarly *model.NoShowTooEarlyError
+	if errors.As(err, &tooEarly) {
+		body.NoShowAllowedFrom = dto.FormatTime(&tooEarly.AllowedFrom)
 	}
 }
 

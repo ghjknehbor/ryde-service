@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ryde-service/internal/controller/booking"
 	"ryde-service/internal/controller/driver"
 	"ryde-service/internal/controller/passenger"
 	"ryde-service/internal/controller/system"
@@ -55,6 +56,11 @@ func TestNewRouter_MountsFeatureRoutes(t *testing.T) {
 		"GET /api/v1/drivers/me/offers/current",
 		"POST /api/v1/ride-offers/:offer_id/accept",
 		"POST /api/v1/ride-offers/:offer_id/reject",
+		"GET /api/v1/drivers/me/current-booking",
+		"GET /api/v1/bookings/:booking_id/passenger-location",
+		"POST /api/v1/bookings/:booking_id/arrived",
+		"POST /api/v1/bookings/:booking_id/start",
+		"POST /api/v1/bookings/:booking_id/complete",
 	} {
 		if !mounted[want] {
 			t.Errorf("route %s not mounted", want)
@@ -90,6 +96,8 @@ func newRouter() *gin.Engine {
 		DriverAvailability: driver.NewAvailabilityController(nil, nil),
 		DriverOffer:        driver.NewOfferController(nil, nil),
 		DriverProfile:      driver.NewProfileController(nil, nil, nil),
+		DriverTrip:         driver.NewTripController(nil, nil),
+		BookingCancel:      booking.NewCancelController(nil, nil, nil, nil),
 		ProfilePhoto:       system.NewProfilePhotoController(nil),
 		PaymentWebhook:     system.NewPaymentWebhookController(nil),
 	})

@@ -50,6 +50,13 @@ const (
 	updateDriverLocationQuery = `
 		UPDATE drivers SET last_lat = $2, last_lng = $3, last_seen_at = $4
 		WHERE id = $1`
+
+	// insertDriverTraceQuery adds the point to the GPS trace of the booking the driver is on, if any
+	// (plan T-18 D4; trip_locations: "driver: whole booking"). No such booking inserts nothing.
+	insertDriverTraceQuery = `
+		INSERT INTO trip_locations (booking_id, actor_type, lat, lng, recorded_at, received_at)
+		SELECT id, 'driver', $2, $3, $4, $5 FROM bookings
+		WHERE driver_id = $1 AND status IN ` + driverTripStatuses
 )
 
 // GetDriverStatus returns the driver's availability with their pending offer or the accepted
@@ -100,9 +107,10 @@ func (r *DriverRepository) UpdateAvailability(ctx context.Context, driverID stri
 }
 
 // RecordDriverLocation locks the driver row, asks check whether point is accepted and stores it as
-// the driver's last position with the time check returns. It returns the error of check unchanged,
-// and model.ErrDriverNotFound for an unknown or deleted driver.
-func (r *DriverRepository) RecordDriverLocation(ctx context.Context, driverID string, point model.LatLng, check model.DriverLocationCheck) error {
+// the driver's last position with the time check returns. While the driver is on a booking
+// (assigned, arrived, in_trip) the encrypted point is also added to that booking's GPS trace. It
+// returns the error of check unchanged, and model.ErrDriverNotFound for an unknown or deleted driver.
+func (r *DriverRepository) RecordDriverLocation(ctx context.Context, driverID string, point model.DriverPoint, check model.DriverLocationCheck) error {
 	var rejected error
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		state, err := lockDriverState(ctx, tx, driverID)
@@ -114,7 +122,10 @@ func (r *DriverRepository) RecordDriverLocation(ctx context.Context, driverID st
 			rejected = err
 			return err
 		}
-		_, err = tx.Exec(ctx, updateDriverLocationQuery, driverID, point.Lat, point.Lng, at)
+		if _, err := tx.Exec(ctx, updateDriverLocationQuery, driverID, point.Point.Lat, point.Point.Lng, at); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, insertDriverTraceQuery, driverID, point.LatEnc, point.LngEnc, point.RecordedAt, at)
 		return err
 	})
 	return driverStateError(err, rejected, "record location", driverID)

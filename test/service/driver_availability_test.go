@@ -17,8 +17,9 @@ const availabilityDriverID = "d-1"
 type fakeAvailabilityStore struct {
 	state  model.DriverState
 	view   model.DriverStatusView
-	err    error // returned by every method when set
-	called bool  // RecordDriverLocation was reached
+	err    error             // returned by every method when set
+	called bool              // RecordDriverLocation was reached
+	point  model.DriverPoint // the point RecordDriverLocation was given
 }
 
 func (f *fakeAvailabilityStore) GetDriverStatus(context.Context, string) (model.DriverStatusView, error) {
@@ -39,8 +40,8 @@ func (f *fakeAvailabilityStore) UpdateAvailability(_ context.Context, _ string, 
 	return f.state, nil
 }
 
-func (f *fakeAvailabilityStore) RecordDriverLocation(_ context.Context, _ string, point model.LatLng, check model.DriverLocationCheck) error {
-	f.called = true
+func (f *fakeAvailabilityStore) RecordDriverLocation(_ context.Context, _ string, point model.DriverPoint, check model.DriverLocationCheck) error {
+	f.called, f.point = true, point
 	if f.err != nil {
 		return f.err
 	}
@@ -48,12 +49,12 @@ func (f *fakeAvailabilityStore) RecordDriverLocation(_ context.Context, _ string
 	if err != nil {
 		return err
 	}
-	f.state.Position, f.state.LastSeenAt = &point, &at
+	f.state.Position, f.state.LastSeenAt = &point.Point, &at
 	return nil
 }
 
 func newAvailabilityService(store *fakeAvailabilityStore, clock *testClock) *service.DriverAvailabilityService {
-	return service.NewDriverAvailabilityService(store, clock.Clock())
+	return service.NewDriverAvailabilityService(store, fakeCipher{}, clock.Clock())
 }
 
 func TestSetAvailability_GoesOnlineAtTheClockTime(t *testing.T) {
