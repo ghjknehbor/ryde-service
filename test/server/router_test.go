@@ -81,7 +81,7 @@ func newRouter() *gin.Engine {
 	return server.NewRouter(server.Controllers{
 		PassengerAuth:      passenger.NewAuthController(nil, nil),
 		PassengerBooking:   passenger.NewBookingController(nil, nil),
-		PassengerProfile:   passenger.NewProfileController(nil),
+		PassengerProfile:   passenger.NewProfileController(nil, nil, nil),
 		PassengerPayment:   passenger.NewPaymentController(nil, nil),
 		PassengerPlaces:    passenger.NewPlacesController(nil, nil),
 		PassengerTracking:  passenger.NewTrackingController(nil, nil),
@@ -89,6 +89,8 @@ func newRouter() *gin.Engine {
 		DriverAuth:         driver.NewAuthController(nil, nil),
 		DriverAvailability: driver.NewAvailabilityController(nil, nil),
 		DriverOffer:        driver.NewOfferController(nil, nil),
+		DriverProfile:      driver.NewProfileController(nil, nil, nil),
+		ProfilePhoto:       system.NewProfilePhotoController(nil),
 		PaymentWebhook:     system.NewPaymentWebhookController(nil),
 	})
 }

@@ -77,9 +77,9 @@ func (s *DriverService) Register(ctx context.Context, in RegisterDriverInput) (R
 	if err != nil {
 		return RegisteredDriver{}, err
 	}
-	licence := strings.TrimSpace(in.LicenceNumber)
-	if licence == "" {
-		return RegisteredDriver{}, fmt.Errorf("%w: licence number is required", model.ErrInvalidInput)
+	licenceEnc, err := encryptLicence(s.cipher, in.LicenceNumber)
+	if err != nil {
+		return RegisteredDriver{}, err
 	}
 	now := s.now()
 	vehicle, err := validateVehicle(in.Vehicle, now.Year())
@@ -93,10 +93,6 @@ func (s *DriverService) Register(ctx context.Context, in RegisterDriverInput) (R
 	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
 		return RegisteredDriver{}, fmt.Errorf("service: hash password: %w", err)
-	}
-	licenceEnc, err := s.cipher.Encrypt(licence)
-	if err != nil {
-		return RegisteredDriver{}, fmt.Errorf("service: encrypt licence number: %w", err)
 	}
 
 	driver, vehicle, err := s.store.CreateWithVehicle(ctx, model.Driver{
@@ -148,6 +144,20 @@ func validateVehicle(in VehicleInput, currentYear int) (model.Vehicle, error) {
 		return model.Vehicle{}, fmt.Errorf("%w: a %s has 1 to %d passenger seats", model.ErrInvalidInput, v.Type, maxSeats)
 	}
 	return v, nil
+}
+
+// encryptLicence trims the licence number, requires it and returns it encrypted: the column
+// licence_number holds only ciphertext.
+func encryptLicence(cipher FieldEncrypter, raw string) (string, error) {
+	licence := strings.TrimSpace(raw)
+	if licence == "" {
+		return "", fmt.Errorf("%w: licence number is required", model.ErrInvalidInput)
+	}
+	enc, err := cipher.Encrypt(licence)
+	if err != nil {
+		return "", fmt.Errorf("service: encrypt licence number: %w", err)
+	}
+	return enc, nil
 }
 
 func validatePayoutAccount(in PayoutAccountInput) error {

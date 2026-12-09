@@ -55,20 +55,8 @@ func (ctrl *AuthController) register(c *gin.Context) {
 	registered, err := ctrl.registration.Register(c.Request.Context(), service.RegisterDriverInput{
 		AccountInput:  auth.AccountInput(req.AccountRequest),
 		LicenceNumber: req.LicenceNumber,
-		Vehicle: service.VehicleInput{
-			Type:        req.Vehicle.Type,
-			Make:        req.Vehicle.Make,
-			Model:       req.Vehicle.Model,
-			Colour:      req.Vehicle.Colour,
-			Year:        req.Vehicle.Year,
-			PlateNumber: req.Vehicle.PlateNumber,
-			Seats:       req.Vehicle.Seats,
-		},
-		PayoutAccount: service.PayoutAccountInput{
-			BankCode:          req.PayoutAccount.BankCode,
-			AccountNumber:     req.PayoutAccount.AccountNumber,
-			AccountHolderName: req.PayoutAccount.AccountHolderName,
-		},
+		Vehicle:       vehicleInput(req.Vehicle),
+		PayoutAccount: payoutAccountInput(req.PayoutAccount),
 	})
 	if err != nil {
 		httperror.Write(c, err)
