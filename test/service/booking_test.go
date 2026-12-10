@@ -169,6 +169,23 @@ func TestCreateDraft_StoresRouteFareAndExpiry(t *testing.T) {
 	if draft.Route.Polyline != contractRoute.Polyline {
 		t.Errorf("Route.Polyline = %q, want the planner's polyline", draft.Route.Polyline)
 	}
+	if b.RoutePolyline == nil || *b.RoutePolyline != contractRoute.Polyline {
+		t.Errorf("stored RoutePolyline = %v, want the planner's polyline for the driver", b.RoutePolyline)
+	}
+}
+
+func TestCreateDraft_NoPolylineFromPlannerStoresNil(t *testing.T) {
+	store := &fakeBookingStore{}
+	route := contractRoute
+	route.Polyline = ""
+	svc := service.NewBookingService(store, &fakeRoutes{route: route}, newTestClock().Clock())
+
+	if _, err := svc.CreateDraft(context.Background(), testPassengerID, validCreateInput()); err != nil {
+		t.Fatalf("CreateDraft() error = %v", err)
+	}
+	if store.created.RoutePolyline != nil {
+		t.Errorf("stored RoutePolyline = %q, want nil", *store.created.RoutePolyline)
+	}
 }
 
 func TestCreateDraft_Errors(t *testing.T) {

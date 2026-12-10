@@ -68,7 +68,8 @@ type CreateBookingInput struct {
 	PassengerCount int
 }
 
-// DraftBooking is the stored draft plus the route, whose polyline is not stored.
+// DraftBooking is the stored draft plus the calculated route. The route's polyline is also stored
+// as Booking.RoutePolyline, for the driver's GET /drivers/me/current-booking.
 type DraftBooking struct {
 	Booking model.Booking
 	Route   model.Route
@@ -143,6 +144,7 @@ func (s *BookingService) CreateDraft(ctx context.Context, passengerID string, in
 		DestLng:          in.Destination.Lng,
 		DistanceKM:       route.DistanceKM,
 		DurationMin:      route.DurationMin,
+		RoutePolyline:    routePolyline(route),
 		FareSettingID:    setting.ID,
 		FareBase:         fare.Base,
 		FareDistance:     fare.Distance,
@@ -156,6 +158,14 @@ func (s *BookingService) CreateDraft(ctx context.Context, passengerID string, in
 		return DraftBooking{}, err
 	}
 	return DraftBooking{Booking: booking, Route: route}, nil
+}
+
+// routePolyline is the route's encoded polyline to store, or nil when the maps provider sent none.
+func routePolyline(route model.Route) *string {
+	if route.Polyline == "" {
+		return nil
+	}
+	return &route.Polyline
 }
 
 // CalculateFare applies a fare setting to a route:

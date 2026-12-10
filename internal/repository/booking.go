@@ -21,7 +21,7 @@ const (
 
 	bookingColumns = `id, passenger_id, driver_id, vehicle_id, vehicle_type, passenger_count, match_method,
 		match_last_result, status, pickup_place_id, pickup_point_label, pickup_lat, pickup_lng, pickup_note,
-		dest_place_id, dest_label, dest_lat, dest_lng, distance_km, duration_min, fare_setting_id,
+		dest_place_id, dest_label, dest_lat, dest_lng, distance_km, duration_min, route_polyline, fare_setting_id,
 		fare_base, fare_distance, fare_time, booking_fee, fare_total, driver_accepted_at, payment_due_by,
 		expires_at, paid_at, assigned_at, arrived_at, started_at, completed_at, cancelled_at,
 		created_at, updated_at`
@@ -111,9 +111,9 @@ func (r *BookingRepository) CreateDraft(ctx context.Context, b model.Booking) (m
 		INSERT INTO bookings (passenger_id, vehicle_type, passenger_count, status, pickup_place_id,
 			pickup_point_label, pickup_lat, pickup_lng, pickup_note, dest_place_id, dest_label, dest_lat,
 			dest_lng, distance_km, duration_min, fare_setting_id, fare_base, fare_distance, fare_time,
-			booking_fee, fare_total, expires_at, created_at, updated_at)
+			booking_fee, fare_total, expires_at, created_at, updated_at, route_polyline)
 		VALUES ($1, $2, $3, 'draft', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-			$19, $20, $21, $22, $22)
+			$19, $20, $21, $22, $22, $23)
 		RETURNING ` + bookingColumns
 	var created model.Booking
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -121,7 +121,7 @@ func (r *BookingRepository) CreateDraft(ctx context.Context, b model.Booking) (m
 		created, err = scanBooking(tx.QueryRow(ctx, insert, b.PassengerID, string(b.VehicleType), b.PassengerCount,
 			b.PickupPlaceID, b.PickupPointLabel, b.PickupLat, b.PickupLng, b.PickupNote, b.DestPlaceID, b.DestLabel,
 			b.DestLat, b.DestLng, b.DistanceKM, b.DurationMin, b.FareSettingID, b.FareBase, b.FareDistance,
-			b.FareTime, b.BookingFee, b.FareTotal, b.ExpiresAt, b.CreatedAt))
+			b.FareTime, b.BookingFee, b.FareTotal, b.ExpiresAt, b.CreatedAt, b.RoutePolyline))
 		if err != nil {
 			return err
 		}
@@ -722,7 +722,7 @@ func scanBooking(row pgx.Row) (model.Booking, error) {
 	err := row.Scan(&b.ID, &b.PassengerID, &b.DriverID, &b.VehicleID, &b.VehicleType, &b.PassengerCount,
 		&b.MatchMethod, &b.MatchLastResult, &b.Status, &b.PickupPlaceID, &b.PickupPointLabel, &b.PickupLat,
 		&b.PickupLng, &b.PickupNote, &b.DestPlaceID, &b.DestLabel, &b.DestLat, &b.DestLng, &b.DistanceKM,
-		&b.DurationMin, &b.FareSettingID, &b.FareBase, &b.FareDistance, &b.FareTime, &b.BookingFee, &b.FareTotal,
+		&b.DurationMin, &b.RoutePolyline, &b.FareSettingID, &b.FareBase, &b.FareDistance, &b.FareTime, &b.BookingFee, &b.FareTotal,
 		&b.DriverAcceptedAt, &b.PaymentDueBy, &b.ExpiresAt, &b.PaidAt, &b.AssignedAt, &b.ArrivedAt, &b.StartedAt,
 		&b.CompletedAt, &b.CancelledAt, &b.CreatedAt, &b.UpdatedAt)
 	return b, err

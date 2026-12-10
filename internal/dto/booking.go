@@ -114,7 +114,7 @@ type BookingDetailResponse struct {
 	PassengerCount int                       `json:"passenger_count"`
 	Pickup         PickupResponse            `json:"pickup"`
 	Destination    DestinationResponse       `json:"destination"`
-	Route          RouteResponse             `json:"route"` // no polyline: it is not stored
+	Route          RouteResponse             `json:"route"` // no polyline: passenger_booking.yaml sends it by POST /bookings only
 	Fare           FareResponse              `json:"fare"`
 	Driver         *BookingDriverResponse    `json:"driver"` // null when the passenger may not see one
 	PaymentDueBy   *string                   `json:"payment_due_by"`

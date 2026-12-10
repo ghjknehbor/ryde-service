@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,11 +102,12 @@ func TestTripRoutes_RequireAccessToken(t *testing.T) {
 }
 
 func TestCurrentBooking_OK(t *testing.T) {
-	label, dest, rating := "Main Lobby", "ICE BSD Hall 5", 4.7
+	label, dest, rating, polyline := "Main Lobby", "ICE BSD Hall 5", 4.7, "rfme@cwpjS"
 	assigned := time.Date(2026, 11, 30, 9, 4, 12, 0, time.UTC)
 	uc := &fakeTrips{current: &model.CurrentBooking{
 		Booking: model.Booking{ID: contractBookingID, Status: model.BookingStatusAssigned, PickupPointLabel: &label,
 			PickupLat: -6.30455, PickupLng: 106.64372, DestLabel: &dest, DestLat: -6.30121, DestLng: 106.6536,
+			DistanceKM: 12.4, DurationMin: 28, RoutePolyline: &polyline,
 			PassengerCount: 2, FareTotal: 55600, AssignedAt: &assigned},
 		Passenger: model.OfferPassenger{FullName: "Budi Santoso", RatingAvg: &rating},
 	}}
@@ -115,10 +117,28 @@ func TestCurrentBooking_OK(t *testing.T) {
 	ct.AssertResponse(t, rec, http.StatusOK, `{"booking_id":"`+contractBookingID+`","status":"assigned",`+
 		`"pickup":{"label":"Main Lobby","place_name":null,"lat":-6.30455,"lng":106.64372,"photo_url":null,`+
 		`"photo_attribution":null,"note":null},"destination":{"label":"ICE BSD Hall 5","lat":-6.30121,"lng":106.6536},`+
+		`"route":{"distance_km":12.4,"duration_min":28,"polyline":"rfme@cwpjS"},`+
 		`"passenger":{"first_name":"Budi","rating":4.7,"passenger_count":2},"fare_total":55600,`+
 		`"assigned_at":"2026-11-30T16:04:12+07:00"}`)
 	if uc.driverID != ct.TestUserID {
 		t.Errorf("driver = %q, want the token's owner", uc.driverID)
+	}
+}
+
+// A booking created before migration 0005 has no stored polyline: the route still shows, polyline null.
+func TestCurrentBooking_NoStoredPolylineIsNull(t *testing.T) {
+	uc := &fakeTrips{current: &model.CurrentBooking{
+		Booking:   model.Booking{ID: contractBookingID, Status: model.BookingStatusInTrip, DistanceKM: 12.4, DurationMin: 28},
+		Passenger: model.OfferPassenger{FullName: "Budi"},
+	}}
+
+	rec := ct.DoRequestWithToken(newTripRouter(uc), http.MethodGet, currentBookingURL, "", ct.ValidAccess)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if want := `"route":{"distance_km":12.4,"duration_min":28,"polyline":null}`; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("body = %s, want it to contain %s", rec.Body, want)
 	}
 }
 

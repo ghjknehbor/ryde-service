@@ -16,7 +16,7 @@ type RideOfferResponse struct {
 	ETAToPickupMin *int                   `json:"eta_to_pickup_min"`
 	Pickup         DriverPickupResponse   `json:"pickup"`
 	Destination    OfferDestination       `json:"destination"`
-	Route          RouteResponse          `json:"route"` // no polyline: it is not stored
+	Route          RouteResponse          `json:"route"` // no polyline: the driver gets it from GET /drivers/me/current-booking
 	Passenger      OfferPassengerResponse `json:"passenger"`
 	FareTotal      int64                  `json:"fare_total"`
 }

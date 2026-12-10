@@ -42,7 +42,7 @@ func radians(degrees float64) float64 {
 type Route struct {
 	DistanceKM  float64 // rounded to 2 decimals, like bookings.distance_km
 	DurationMin int
-	Polyline    string // encoded polyline; returned on create only, never stored
+	Polyline    string // encoded polyline; kept as Booking.RoutePolyline for the driver
 }
 
 // DriverSearch selects the drivers eligible for one booking: account active, availability

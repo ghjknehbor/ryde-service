@@ -20,9 +20,18 @@ type CurrentBookingResponse struct {
 	Status      string                 `json:"status"`
 	Pickup      DriverPickupResponse   `json:"pickup"`
 	Destination OfferDestination       `json:"destination"`
+	Route       TripRouteResponse      `json:"route"`
 	Passenger   OfferPassengerResponse `json:"passenger"`
 	FareTotal   int64                  `json:"fare_total"`
 	AssignedAt  *string                `json:"assigned_at"`
+}
+
+// TripRouteResponse is the booking's route, pickup to destination (TripRouteDto). Polyline is the
+// route the passenger got from POST /bookings; null for bookings created before it was stored.
+type TripRouteResponse struct {
+	DistanceKM  float64 `json:"distance_km"`
+	DurationMin int     `json:"duration_min"`
+	Polyline    *string `json:"polyline"`
 }
 
 // PassengerPositionResponse is the 200 body of GET /api/v1/bookings/{booking_id}/passenger-location

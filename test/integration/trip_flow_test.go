@@ -317,11 +317,20 @@ func TestTripFlow_HappyPath(t *testing.T) {
 			PassengerCount int    `json:"passenger_count"`
 		} `json:"passenger"`
 		AssignedAt *string `json:"assigned_at"`
+		Route      struct {
+			DistanceKM  float64 `json:"distance_km"`
+			DurationMin int     `json:"duration_min"`
+			Polyline    *string `json:"polyline"`
+		} `json:"route"`
 	}
 	f.do(dTok, http.MethodGet, "/drivers/me/current-booking", "", http.StatusOK, &current)
 	if current.BookingID != bookingID || current.Status != "assigned" || current.FareTotal != fare ||
 		current.Passenger.FirstName != "IT" || current.Passenger.PassengerCount != 2 || current.AssignedAt == nil {
 		t.Fatalf("current booking = %+v", current)
+	}
+	// The route stored with the draft: the same polyline POST /bookings gave the passenger (stubRoutes).
+	if r := current.Route; r.DistanceKM != 12.4 || r.DurationMin != 28 || r.Polyline == nil || *r.Polyline != "rfme@cwpjS" {
+		t.Fatalf("current booking route = %+v, want 12.4 km, 28 min and the draft's polyline", r)
 	}
 
 	// Passenger location: nothing shared yet, then a point 20 m from the pickup.

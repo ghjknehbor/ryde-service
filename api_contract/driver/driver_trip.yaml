@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Ryde – Driver Trip API
-  version: 3.1.0
+  version: 3.2.0
   description: |
     Ride offers, assignment and trip endpoints for the Driver App.
 
@@ -19,7 +19,8 @@ info:
          booking expired; driver status `available`.
 
     **Trip (after payment):**
-    1. `GET /drivers/me/current-booking` — the assigned booking.
+    1. `GET /drivers/me/current-booking` — the assigned booking, with the route polyline
+       (pickup to destination) to draw on the map.
     2. Drive to the pickup entrance; `POST /drivers/me/location` keeps running every 5 s.
        `GET /bookings/{booking_id}/passenger-location` (poll every 10 s) shows where the passenger
        is waiting, if they share their location. Available while `assigned` and `arrived`.
@@ -653,6 +654,8 @@ components:
           $ref: "#/components/schemas/DriverPickupDto"
         destination:
           $ref: "#/components/schemas/DestinationDto"
+        route:
+          $ref: "#/components/schemas/TripRouteDto"
         passenger:
           $ref: "#/components/schemas/PassengerSummaryDto"
         fare_total:
@@ -824,6 +827,23 @@ components:
         duration_min:
           type: integer
           example: 28
+
+    TripRouteDto:
+      type: object
+      description: |
+        Pickup to destination: the route calculated when the booking was created, the same one the
+        passenger got from `POST /bookings` and the fare is based on.
+      properties:
+        distance_km:
+          type: number
+          example: 12.4
+        duration_min:
+          type: integer
+          example: 28
+        polyline:
+          type: [string, "null"]
+          description: Encoded route polyline. `null` for bookings created before it was stored.
+          example: rfme@cwpjS...
 
     PassengerSummaryDto:
       type: object

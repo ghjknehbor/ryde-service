@@ -25,6 +25,7 @@ type Booking struct {
 	DestLng          float64
 	DistanceKM       float64
 	DurationMin      int
+	RoutePolyline    *string // encoded polyline, pickup to destination, from draft creation; nil before migration 0005
 	FareSettingID    string
 	FareBase         int64
 	FareDistance     int64

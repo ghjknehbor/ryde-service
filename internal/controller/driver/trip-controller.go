@@ -75,6 +75,7 @@ func (ctrl *TripController) currentBooking(c *gin.Context) {
 		Status:      string(b.Status),
 		Pickup:      dto.DriverPickupResponse{Label: b.PickupPointLabel, Lat: b.PickupLat, Lng: b.PickupLng, Note: b.PickupNote},
 		Destination: dto.OfferDestination{Label: b.DestLabel, Lat: b.DestLat, Lng: b.DestLng},
+		Route:       dto.TripRouteResponse{DistanceKM: b.DistanceKM, DurationMin: b.DurationMin, Polyline: b.RoutePolyline},
 		Passenger: dto.OfferPassengerResponse{
 			FirstName:      current.Passenger.FirstName(),
 			Rating:         current.Passenger.RatingAvg,

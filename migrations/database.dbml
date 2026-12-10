@@ -275,6 +275,7 @@ Table bookings {
 
   distance_km        numeric(7,2)   [not null]
   duration_min       integer        [not null]
+  route_polyline     text           [note: 'Encoded polyline of the route, pickup to destination, calculated with the draft; shown to the driver. Null for bookings before migration 0005']
   fare_setting_id    uuid           [not null, note: 'Parameters used for this fare']
   fare_base          bigint         [not null]
   fare_distance      bigint         [not null]
