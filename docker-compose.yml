@@ -11,7 +11,7 @@ services:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-ubuntu}:${POSTGRES_PASSWORD:-ubuntu}@172.31.35.184:5432/${POSTGRES_DB:-ryde}?sslmode=disable
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@172.31.35.184:5432/${POSTGRES_DB:-ryde}?sslmode=disable
       PORT: "8080"
       PROFILE_PHOTO_DIR: /var/lib/profile-photos
     ports:
